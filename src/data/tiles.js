@@ -1,4 +1,5 @@
 import { lonToTileX, latToTileY, tileXToLon, tileYToLat } from './geo.js';
+import { decodePNG } from '../export/png.js';
 
 export const SOURCES = {
   terrarium: (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`,
@@ -24,16 +25,24 @@ function loadImage(url, signal, tries = 3) {
   });
 }
 
-let scratch;
-function decodeTerrarium(img) {
-  scratch ??= Object.assign(document.createElement('canvas'), { width: 256, height: 256 });
-  const ctx = scratch.getContext('2d', { willReadFrequently: true });
-  ctx.clearRect(0, 0, 256, 256);
-  ctx.drawImage(img, 0, 0);
-  const px = ctx.getImageData(0, 0, 256, 256).data;
-  const out = new Float32Array(65536);
-  for (let i = 0, j = 0; i < 65536; i++, j += 4) out[i] = px[j] * 256 + px[j + 1] + px[j + 2] / 256 - 32768;
-  return out;
+async function loadTerrarium(url, signal, tries = 3) {
+  for (let t = 0; t < tries; t++) {
+    try {
+      const res = await fetch(url, { signal });
+      if (res.status === 404 || res.status === 403) return null;
+      if (!res.ok) throw new Error(`tile ${res.status}`);
+      const png = await decodePNG(new Uint8Array(await res.arrayBuffer()));
+      if (!png) return null;
+      const { data, channels } = png;
+      const out = new Float32Array(65536);
+      for (let i = 0, j = 0; i < 65536; i++, j += channels) out[i] = data[j] * 256 + data[j + 1] + data[j + 2] / 256 - 32768;
+      return out;
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  return null;
 }
 
 export class TileLayer {
@@ -53,8 +62,8 @@ export class TileLayer {
       while (queue.length) {
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         const [x, y] = queue.shift();
-        const img = await loadImage(SOURCES[this.source](this.z, x, y), signal);
-        this.tiles.set(tkey(x, y), img && this.source === 'terrarium' ? decodeTerrarium(img) : img);
+        const url = SOURCES[this.source](this.z, x, y);
+        this.tiles.set(tkey(x, y), this.source === 'terrarium' ? await loadTerrarium(url, signal) : await loadImage(url, signal));
         onProgress?.(++done / todo.length);
       }
     };

@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
-import { buildWorld, LAYERS, routeAt } from '../src/build/world.js';
+import { buildWorld, LAYERS, routeAt, despike } from '../src/build/world.js';
 import { terrainMeshes, sceneMeshes, roadMeshes, buildingMeshes, guardrailMeshes, lampMeshes, powerMeshes } from '../src/build/meshes.js';
 import { writeKN5, toKN5Mesh, kn5Dummy } from '../src/export/kn5.js';
 import { writeTer, quantizeHeights, squareTerrain } from '../src/export/beamng.js';
 import { buildAiLine, writeFastLane } from '../src/export/acai.js';
 import { writeDAE } from '../src/export/dae.js';
-import { encodePNG } from '../src/export/png.js';
+import { encodePNG, decodePNG } from '../src/export/png.js';
 import { makeProjection } from '../src/data/geo.js';
 import { sampleField, makeGrid } from '../src/build/raster.js';
 import { parseOSM, roadSpec } from '../src/data/osm.js';
@@ -288,4 +288,60 @@ test('ai line: binary layout and sane speeds', () => {
   assert.equal(dv.getInt32(extraAt, true), n);
   assert.equal(buf.length, extraAt + 4 + n * 72 + 4);
   assert.ok(Math.abs(dv.getFloat32(16 + 4, true) - (line[0].pos[2] + 0.1)) < 1e-3);
+});
+
+
+test('png decoder reads back exactly what the encoder wrote', async () => {
+  const w = 37, h = 11;
+  for (const ch of [3, 4]) {
+    const px = new Uint8Array(w * h * ch).map((_, i) => (i * 37 + (i >> 3) * 11) & 255);
+    const out = await decodePNG(await encodePNG(w, h, px, ch));
+    assert.equal(out.width, w);
+    assert.equal(out.channels, ch);
+    assert.deepEqual([...out.data], [...px]);
+  }
+});
+
+test('png decoder handles every row filter type', async () => {
+  // hand-build a 3x5 RGB image using filters 0..4, one per row
+  const w = 3, h = 5, ch = 3, stride = w * ch;
+  const img = new Uint8Array(stride * h).map((_, i) => (i * 53 + 7) & 255);
+  const raw = new Uint8Array((stride + 1) * h);
+  for (let y = 0; y < h; y++) {
+    const f = y;
+    raw[y * (stride + 1)] = f;
+    for (let x = 0; x < stride; x++) {
+      const a = x >= ch ? img[y * stride + x - ch] : 0, b = y ? img[(y - 1) * stride + x] : 0, c = x >= ch && y ? img[(y - 1) * stride + x - ch] : 0;
+      const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+      const pred = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][f];
+      raw[y * (stride + 1) + 1 + x] = (img[y * stride + x] - pred) & 255;
+    }
+  }
+  const { deflateSync } = await import('node:zlib');
+  const { crc32 } = await import('node:zlib');
+  const chunk = (type, data) => {
+    const b = Buffer.alloc(12 + data.length);
+    b.writeUInt32BE(data.length, 0); b.write(type, 4, 'latin1'); Buffer.from(data).copy(b, 8);
+    b.writeUInt32BE(crc32(b.subarray(4, 8 + data.length)) >>> 0, 8 + data.length);
+    return b;
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  const out = await decodePNG(new Uint8Array(png));
+  assert.deepEqual([...out.data], [...img]);
+});
+
+test('despike removes isolated elevation glitches but keeps real slopes', () => {
+  const Nx = 64, Ny = 64;
+  const h = new Float32Array(Nx * Ny);
+  for (let j = 0; j < Ny; j++) for (let i = 0; i < Nx; i++) h[j * Nx + i] = 100 + i * 1.5;
+  const slope = Float32Array.from(h);
+  h[20 * Nx + 20] = 100 + 20 * 1.5 + 256;
+  h[40 * Nx + 10] = 0;
+  despike(h, Nx, Ny, 2);
+  assert.ok(Math.abs(h[20 * Nx + 20] - slope[20 * Nx + 20]) < 20);
+  assert.ok(Math.abs(h[40 * Nx + 10] - slope[40 * Nx + 10]) < 20);
+  let changed = 0;
+  for (let k = 0; k < h.length; k++) if (Math.abs(h[k] - slope[k]) > 1e-3 && k !== 20 * Nx + 20 && k !== 40 * Nx + 10) changed++;
+  assert.equal(changed, 0);
 });

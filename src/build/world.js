@@ -26,7 +26,37 @@ const TREE_DENSITY = { forest: 255, scrub: 64, grass: 4 };
 
 const WALLS_HOUSE = ['wall_plaster', 'wall_siding', 'wall_brick', 'wall_plaster_warm'];
 const WALLS_BIG = ['wall_office', 'wall_concrete', 'wall_brick'];
-const ROOFS_PITCHED = ['roof_tiles', 'roof_slate', 'roof_shingle'];
+// most roofs are grey or brown shingle, fewer are red tile
+const ROOFS_PITCHED = ['roof_shingle', 'roof_shingle', 'roof_slate', 'roof_shingle', 'roof_slate', 'roof_tiles', 'roof_slate', 'roof_shingle', 'roof_tiles', 'roof_slate'];
+
+function colourRGB(c) {
+  if (!c) return null;
+  const named = { red: [180, 60, 50], darkred: [130, 40, 35], brown: [120, 80, 50], maroon: [120, 40, 40], orange: [210, 120, 60], terracotta: [190, 100, 70],
+    black: [30, 30, 30], grey: [128, 128, 128], gray: [128, 128, 128], darkgrey: [80, 80, 80], darkgray: [80, 80, 80], lightgrey: [200, 200, 200], lightgray: [200, 200, 200], silver: [190, 190, 190],
+    white: [240, 240, 240], beige: [225, 210, 180], tan: [210, 180, 140], cream: [240, 230, 200], yellow: [220, 200, 90], green: [70, 120, 70], blue: [60, 90, 150] };
+  if (named[c.toLowerCase()]) return named[c.toLowerCase()];
+  const m = c.match(/^#?([0-9a-f]{6}|[0-9a-f]{3})$/i);
+  if (!m) return null;
+  const hex = m[1].length === 3 ? m[1].replace(/./g, (d) => d + d) : m[1];
+  return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+}
+function roofFromColour(c) {
+  const rgb = colourRGB(c);
+  if (!rgb) return null;
+  const [r, g, b] = rgb;
+  if (r > g + 40 && r > b + 40) return 'roof_tiles';
+  if (r > b + 15 && g > b) return 'roof_shingle';
+  return 'roof_slate';
+}
+function wallFromColour(c, house) {
+  const rgb = colourRGB(c);
+  if (!rgb) return null;
+  const [r, g, b] = rgb;
+  if (r > g + 35 && r > b + 35 && r < 200) return 'wall_brick';
+  if (r + g + b > 600) return house ? 'wall_plaster' : 'wall_concrete';
+  if (r > b + 20) return 'wall_plaster_warm';
+  return house ? 'wall_siding' : 'wall_concrete';
+}
 const HOUSEY = /^(house|detached|semidetached_house|bungalow|residential|yes|terrace|farm|cabin|hut|garage|garages|shed|barn|farm_auxiliary|static_caravan)$/;
 
 const smoothstep = (a, b, x) => {
@@ -61,6 +91,7 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
   const clip = (pts, margin) => clipPolyline(pts, grid.hx - margin, grid.hy - margin, keep);
 
   await tick('Smoothing elevation');
+  despike(rawHeights, Nx, Ny, cell);
   const h = blur(rawHeights, Nx, Ny, Math.max(1, (demRes / cell) * 0.6), 2);
   let min = Infinity, max = -Infinity;
   for (let k = 0; k < NN; k++) { if (h[k] < min) min = h[k]; if (h[k] > max) max = h[k]; }
@@ -74,15 +105,18 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
 
   const layers = new Uint8Array(NN);
   const treeDensity = new Uint8Array(NN);
+  const treeLeaf = new Uint8Array(NN); // 0 unknown, 1 broad, 2 needle, 3 mixed
 
   await tick('Painting landcover');
   const areas = osm.areas.slice().sort((a, b) => AREA_ORDER.indexOf(a.type) - AREA_ORDER.indexOf(b.type));
   for (const a of areas) {
     const layer = AREA_LAYER[a.type];
     const dens = TREE_DENSITY[a.type] || 0;
+    const leaf = { broad: 1, needle: 2, mixed: 3 }[a.leaf] || 0;
     fillPolygon(a.rings, grid, (k) => {
       if (layer !== undefined) layers[k] = layer;
       treeDensity[k] = dens;
+      treeLeaf[k] = leaf;
     });
   }
 
@@ -232,8 +266,8 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
         top: hi + b.height,
         kind: b.kind,
         house: isHouse,
-        wall: isHouse ? WALLS_HOUSE[hs % WALLS_HOUSE.length] : tall ? 'wall_office' : WALLS_BIG[hs % WALLS_BIG.length],
-        roof: isHouse ? ROOFS_PITCHED[(hs >>> 4) % ROOFS_PITCHED.length] : 'roof_flat',
+        wall: wallFromColour(b.colour, isHouse) || (isHouse ? WALLS_HOUSE[hs % WALLS_HOUSE.length] : tall ? 'wall_office' : WALLS_BIG[hs % WALLS_BIG.length]),
+        roof: isHouse ? roofFromColour(b.roofColour) || ROOFS_PITCHED[(hs >>> 4) % ROOFS_PITCHED.length] : 'roof_flat',
         pitch: isHouse ? (28 + ((hs >>> 8) % 12)) * (Math.PI / 180) : 0,
         door: o.houses,
       });
@@ -247,15 +281,15 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
     const spacing = 6.5;
     const nx = Math.floor(grid.width / spacing), ny = Math.floor(grid.height / spacing);
     let seen = 0;
-    const place = (x, y) => {
+    // [x, y, z, height, conifer, rotation, crown radius]
+    const place = (x, y, conifer, height, crown) => {
       const z = sampleField(h, grid, x, y);
-      const conifer = rand() < 0.45;
-      const height = conifer ? 9 + rand() * 9 : 7 + rand() * 7;
-      const t = [x, y, z - 0.2, height, conifer ? 1 : 0, rand() * Math.PI * 2];
+      const t = [x, y, z - 0.2, height, conifer ? 1 : 0, rand() * Math.PI * 2, crown || height * (conifer ? 0.27 : 0.34)];
       seen++;
       if (trees.length < o.maxTrees) trees.push(t);
       else { const r = Math.floor(rand() * seen); if (r < o.maxTrees) trees[r] = t; }
     };
+    const coniferChance = (leaf, dens) => (leaf === 2 ? 0.92 : leaf === 1 ? 0.04 : leaf === 3 ? 0.5 : dens >= 200 ? 0.4 : 0.15);
     for (let a = 0; a < nx; a++) {
       for (let b = 0; b < ny; b++) {
         const x = -grid.hx + (a + rand()) * spacing, y = -grid.hy + (b + rand()) * spacing;
@@ -264,14 +298,22 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
         if (!d || rand() * 255 > d) continue;
         if (mask && !mask[k]) continue;
         if (roadExcess[k] < 3 || bmask[k] || layers[k] === L.Rock || layers[k] === L.Mud) continue;
-        place(x, y);
+        const conifer = rand() < coniferChance(treeLeaf[k], d);
+        // forest trees grow tall; park trees are smaller
+        const big = d >= 200;
+        const height = conifer ? (big ? 11 : 8) + rand() * (big ? 9 : 6) : (big ? 9 : 6) + rand() * (big ? 8 : 5);
+        place(x, y, conifer, height);
       }
     }
-    for (const [x, y] of osm.trees) {
+    // individually mapped trees are mostly street and garden trees
+    for (const t of osm.trees) {
+      const { x, y } = t;
       if (!inside(grid, x, y, 2) || (keep && !keep(x, y))) continue;
       const k = nearestIndex(grid, x, y);
       if (roadExcess[k] < 1.5 || bmask[k]) continue;
-      place(x, y);
+      const conifer = t.leaf === 'needle' || (t.leaf === 'mixed' && rand() < 0.5);
+      const height = t.height > 2 && t.height < 70 ? t.height : conifer ? 8 + rand() * 6 : 6 + rand() * 5;
+      place(x, y, conifer, height, t.crown > 1 && t.crown < 40 ? t.crown / 2 : 0);
     }
   }
 
@@ -413,6 +455,20 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
       relief: max - min,
     },
   };
+}
+
+// Replace samples that sit far off their neighbourhood (bad tiles, nodata values).
+// Nothing real stands 80 m off everything within ~15 m.
+export function despike(h, Nx, Ny, cell, limit = 80) {
+  let fixed = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    const local = blur(h, Nx, Ny, Math.max(2, Math.round(15 / cell)), 1);
+    let n = 0;
+    for (let k = 0; k < h.length; k++) if (Math.abs(h[k] - local[k]) > limit) { h[k] = local[k]; n++; }
+    fixed += n;
+    if (!n) break;
+  }
+  return fixed;
 }
 
 function routeData(pts) {

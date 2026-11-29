@@ -64,3 +64,53 @@ function chunk(type, data) {
   dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
   return out;
 }
+
+async function inflate(data) {
+  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+// 8-bit RGB / RGBA, non-interlaced. Returns null for anything else.
+// Decoding by hand keeps elevation values exact in every browser (no colour management).
+export async function decodePNG(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let o = 8, width = 0, height = 0, depth = 0, type = 0, interlace = 0;
+  const parts = [];
+  while (o + 8 <= bytes.length) {
+    const len = dv.getUint32(o);
+    const name = String.fromCharCode(bytes[o + 4], bytes[o + 5], bytes[o + 6], bytes[o + 7]);
+    if (name === 'IHDR') {
+      width = dv.getUint32(o + 8); height = dv.getUint32(o + 12);
+      depth = bytes[o + 16]; type = bytes[o + 17]; interlace = bytes[o + 20];
+    } else if (name === 'IDAT') parts.push(bytes.subarray(o + 8, o + 8 + len));
+    else if (name === 'IEND') break;
+    o += 12 + len;
+  }
+  if (depth !== 8 || interlace || (type !== 2 && type !== 6)) return null;
+  const ch = type === 2 ? 3 : 4;
+  const joined = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+  let off = 0;
+  for (const p of parts) { joined.set(p, off); off += p.length; }
+  const raw = await inflate(joined);
+  const stride = width * ch;
+  const out = new Uint8Array(stride * height);
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (stride + 1)];
+    const src = y * (stride + 1) + 1, dst = y * stride, prev = dst - stride;
+    for (let x = 0; x < stride; x++) {
+      const a = x >= ch ? out[dst + x - ch] : 0;
+      const b = y ? out[prev + x] : 0;
+      const c = x >= ch && y ? out[prev + x - ch] : 0;
+      let v = raw[src + x];
+      if (f === 1) v += a;
+      else if (f === 2) v += b;
+      else if (f === 3) v += (a + b) >> 1;
+      else if (f === 4) {
+        const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      out[dst + x] = v & 255;
+    }
+  }
+  return { width, height, channels: ch, data: out };
+}

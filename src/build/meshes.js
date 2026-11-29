@@ -432,13 +432,15 @@ export function treeMeshes(world) {
   const bark = new MeshSet('tree_trunks', 'tree_bark', null);
   const leaves = new MeshSet('tree_leaves', 'tree_leaves', null);
   const conif = new MeshSet('tree_conifers', 'tree_conifer', null);
-  for (const [x, y, z, h, isConifer, rot] of world.trees) {
+  for (const [x, y, z, h, isConifer, rot, crown = h * 0.3] of world.trees) {
     const tr = Math.max(0.15, h * 0.02), th = h * (isConifer ? 0.2 : 0.45);
     prism(bark, x, y, z, tr, th, 4, rot);
     if (isConifer) {
-      cone(conif, x, y, z + th * 0.7, h * 0.22, h * (1 - th / h * 0.7), 7, rot);
+      cone(conif, x, y, z + h * 0.12, crown, h * 0.62, 8, rot);
+      cone(conif, x, y, z + h * 0.42, crown * 0.68, h * 0.58, 8, rot + 0.4);
     } else {
-      blob(leaves, x, y, z + h * 0.62, h * 0.3, h * 0.27, rot);
+      const rv = Math.min(crown, h * 0.3);
+      blob(leaves, x, y, z + h - rv, crown, rv, rot);
     }
   }
   return [...bark.finish(), ...leaves.finish(), ...conif.finish()];

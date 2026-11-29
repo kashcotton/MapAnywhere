@@ -155,6 +155,14 @@ function joinRings(segs) {
   return rings;
 }
 
+const CONIFERS = /^(pinus|picea|abies|cedrus|pseudotsuga|sequoia|sequoiadendron|cupressus|juniperus|thuja|larix|tsuga|taxus|araucaria|calocedrus|chamaecyparis)$/i;
+function leafOf(t) {
+  if (t.leaf_type === 'needleleaved' || CONIFERS.test(t.genus || '')) return 'needle';
+  if (t.leaf_type === 'broadleaved' || t.genus || t.species) return 'broad';
+  if (t.leaf_type === 'mixed') return 'mixed';
+  return '';
+}
+
 function buildingHeight(t) {
   const h = parseFloat(t.height || t['building:height']);
   if (h > 1 && h < 600) return h;
@@ -174,7 +182,10 @@ export function parseOSM(json, proj) {
   for (const el of json.elements || []) {
     const t = el.tags || {};
     if (el.type === 'node') {
-      if (t.natural === 'tree') trees.push(proj.toLocal(el.lat, el.lon));
+      if (t.natural === 'tree') {
+        const [x, y] = proj.toLocal(el.lat, el.lon);
+        trees.push({ x, y, leaf: leafOf(t), height: parseFloat(t.height) || 0, crown: parseFloat(t.diameter_crown) || 0 });
+      }
       else if (t.highway === 'street_lamp') lamps.push(proj.toLocal(el.lat, el.lon));
       continue;
     }
@@ -199,7 +210,7 @@ export function parseOSM(json, proj) {
         continue;
       }
       const at = areaType(t);
-      if (at && closed) areas.push({ type: at, rings: [pts] });
+      if (at && closed) areas.push({ type: at, rings: [pts], leaf: leafOf(t) });
     } else if (el.type === 'relation' && el.members) {
       const outers = el.members.filter((m) => m.type === 'way' && m.role !== 'inner' && m.geometry).map((m) => P(m.geometry));
       const inners = el.members.filter((m) => m.type === 'way' && m.role === 'inner' && m.geometry).map((m) => P(m.geometry));
@@ -209,7 +220,7 @@ export function parseOSM(json, proj) {
         continue;
       }
       const at = areaType(t);
-      if (at && outerRings.length) areas.push({ type: at, rings: [...outerRings, ...joinRings(inners)] });
+      if (at && outerRings.length) areas.push({ type: at, rings: [...outerRings, ...joinRings(inners)], leaf: leafOf(t) });
     }
   }
   return { roads, buildings, areas, waterways, rails, barriers, trees, lamps, power };
