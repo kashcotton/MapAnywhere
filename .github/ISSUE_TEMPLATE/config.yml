@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Wrong road or building data
+    url: https://www.openstreetmap.org/fixthemap
+    about: Roads, buildings and forests come from OpenStreetMap. Fix them there and rebuild.

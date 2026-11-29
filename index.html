@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MapAnywhere</title>
+  <meta name="description" content="Turn any real road or town into a map for BeamNG.drive and Assetto Corsa. Runs in your browser, free." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23111'/><path d='M7 23c4-1 5-9 9-9s4 6 9 4' stroke='%23e5484d' stroke-width='3' fill='none' stroke-linecap='round'/></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <div class="app">
+    <aside class="side">
+      <header class="side-head">
+        <a class="wordmark" href="./">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" /><path d="M7 23c4-1 5-9 9-9s4 6 9 4" /></svg>
+          MapAnywhere
+        </a>
+        <nav class="head-links">
+          <button class="link" id="open-maps">My maps</button>
+          <button class="link" id="open-guides">Guides</button>
+          <div class="units" role="group" aria-label="Units">
+            <button data-units="metric">km</button><button data-units="imperial">mi</button>
+          </div>
+        </nav>
+      </header>
+      <div class="side-body" id="editor">
+        <div class="modes" role="tablist">
+          <button role="tab" data-mode="area">Area</button>
+          <button role="tab" data-mode="route">Road</button>
+        </div>
+
+        <section class="sec">
+          <form id="search" class="search" autocomplete="off">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5" /><path d="m13.5 13.5 3.5 3.5" /></svg>
+            <input id="q" type="search" placeholder="Search a place, road, or lat, lon" />
+          </form>
+          <ul id="results" class="results"></ul>
+        </section>
+
+        <section class="sec" data-show="area">
+          <div class="sec-title"><h3>Size</h3><button class="link" id="use-view">Use map view</button></div>
+          <div class="dims">
+            <label class="num"><span>Width</span><input id="w" type="number" step="0.1" min="0.2" /><em class="u-len"></em></label>
+            <span class="times">×</span>
+            <label class="num"><span>Height</span><input id="h" type="number" step="0.1" min="0.2" /><em class="u-len"></em></label>
+          </div>
+          <div class="chips" id="presets"></div>
+          <p class="hint">Drag the box or its corners on the map. Click the map to move it.</p>
+        </section>
+
+        <section class="sec" data-show="route">
+          <div class="sec-title"><h3>Route</h3>
+            <div class="route-actions">
+              <button class="link" id="r-undo">Undo</button>
+              <button class="link" id="r-reverse">Reverse</button>
+              <button class="link" id="r-clear">Clear</button>
+            </div>
+          </div>
+          <ol id="waypoints" class="waypoints"></ol>
+          <p class="hint" id="route-hint">Click the map to set a start, then a finish. Add more clicks to steer the route. It follows real roads.</p>
+          <p class="route-status" id="route-status"></p>
+          <label class="row-field">Width each side of the road
+            <span class="with-unit"><input id="corridor" type="number" min="50" step="10" /><em id="corridor-unit"></em></span>
+          </label>
+        </section>
+
+        <section class="sec">
+          <div class="sec-title"><h3>Terrain detail</h3></div>
+          <div class="seg" id="res"></div>
+          <p class="estimate" id="estimate"></p>
+        </section>
+
+        <section class="sec">
+          <div class="sec-title"><h3>Scenery</h3></div>
+          <ul class="checks">
+            <li><label><input type="checkbox" data-opt="buildings" /> Buildings <small>every footprint in OpenStreetMap</small></label></li>
+            <li class="sub"><label><input type="checkbox" data-opt="houses" /> Detailed houses <small>pitched roofs, doors, windows</small></label></li>
+            <li><label><input type="checkbox" data-opt="trees" /> Trees <small>forests, parks, mapped trees</small></label></li>
+            <li><label><input type="checkbox" data-opt="guardrails" /> Guardrails <small>mapped ones, plus bridges and drop-offs</small></label></li>
+            <li><label><input type="checkbox" data-opt="poles" /> Utility poles &amp; wires</label></li>
+            <li><label><input type="checkbox" data-opt="lights" /> Street lights <small>on at night with CSP</small></label></li>
+            <li><label><input type="checkbox" data-opt="trails" /> Trails <small>footpaths and bridleways</small></label></li>
+            <li><label><input type="checkbox" data-opt="satellite" /> Satellite ground texture <small>Assetto Corsa only</small></label></li>
+          </ul>
+        </section>
+
+        <section class="sec">
+          <label class="row-field">Map name <span class="dim">shown in game</span>
+            <input id="name" type="text" maxlength="48" placeholder="e.g. Tail of the Dragon" />
+          </label>
+        </section>
+      </div>
+      <div class="side-body" id="result" hidden>
+        <div class="result-head">
+          <button class="back" id="back">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12 5 7 10l5 5" /></svg>Edit
+          </button>
+          <h2 id="result-name"></h2>
+          <p class="dim" id="result-sub"></p>
+        </div>
+        <dl class="stats" id="stats"></dl>
+        <button class="btn ghost wide" id="view-3d">Open 3D preview</button>
+
+        <h3 class="list-title">Download</h3>
+        <div class="dl">
+          <div class="dl-row">
+            <div><b>BeamNG.drive</b><small>Free-roam level with terrain, roads, scenery and a traffic network</small></div>
+            <button class="btn" data-export="beamng">Download</button>
+          </div>
+          <div class="dl-row col">
+            <div class="dl-top">
+              <div><b>Assetto Corsa</b><small>Track with physics surfaces, pits, cameras and CSP lights</small></div>
+              <button class="btn" data-export="assetto">Download</button>
+            </div>
+            <div class="dl-opts">
+              <label>Terrain mesh
+                <select id="ac-detail">
+                  <option value="400">Light</option>
+                  <option value="700" selected>Balanced</option>
+                  <option value="1100">Dense</option>
+                </select>
+              </label>
+              <label class="cb" id="ai-wrap"><input type="checkbox" id="ac-ai" /> AI line <small>(experimental)</small></label>
+              <label class="cb"><input type="checkbox" id="ac-flip" /> Flip start direction</label>
+            </div>
+          </div>
+          <div class="dl-row">
+            <div><b>Other engines</b><small>Heightmap, landcover, OBJ scene and JSON for Blender, Unity, Unreal</small></div>
+            <button class="btn ghost" data-export="generic">Download</button>
+          </div>
+        </div>
+        <p class="fineprint">Map data © OpenStreetMap contributors. Elevation from Terrain Tiles (AWS Open Data). Satellite imagery © Esri, for personal use.</p>
+      </div>
+
+      <footer class="side-foot" id="foot">
+        <div class="progress" id="progress" hidden>
+          <div class="bar"><i></i></div>
+          <div class="status"><span id="status"></span><button class="link" id="cancel">Cancel</button></div>
+        </div>
+        <button class="btn primary wide" id="build">Build map</button>
+      </footer>
+    </aside>
+
+    <main class="stage">
+      <div id="map"></div>
+      <div class="basemaps" role="group" aria-label="Base map">
+        <button data-base="streets">Map</button><button data-base="satellite">Satellite</button><button data-base="topo">Terrain</button>
+      </div>
+      <div id="preview" class="preview" hidden>
+        <div class="preview-bar">
+          <span id="preview-title"></span>
+          <span class="dim">Drag to orbit · right-drag to pan · scroll to zoom</span>
+          <button class="btn ghost small" id="close-3d">Close</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="maps-dialog" class="dialog">
+    <div class="dialog-head"><h2>My maps</h2><button class="link" data-close>Close</button></div>
+    <p class="dim">Maps you've built on this computer. Opening one restores its settings so you can rebuild or tweak it.</p>
+    <ul id="maps-list" class="maps-list"></ul>
+  </dialog>
+
+  <dialog id="guides-dialog" class="dialog wide">
+    <div class="dialog-head"><h2 id="guide-title">Guides</h2><button class="link" data-close>Close</button></div>
+    <div class="guides">
+      <nav id="guide-nav"></nav>
+      <article id="guide-body"></article>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
