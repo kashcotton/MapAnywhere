@@ -146,6 +146,7 @@ function newCollector(proj) {
     proj,
     roads: new Map(), // id -> { props, pieces: [[local pts]] }
     rails: [], buildings: [], areas: [], waterways: [], barriers: [], trees: [], lamps: [], power: [],
+    signals: [], stops: [], crossings: [],
     connectorUse: new Map(),
   };
 }
@@ -191,8 +192,11 @@ function point(out, layer, p, [x, y]) {
   if (layer === 'land' && p.class === 'tree') {
     const t = sourceTags(p);
     out.trees.push({ x, y, leaf: leafOf(t), height: parseFloat(t.height) || 0, crown: parseFloat(t.diameter_crown) || 0 });
-  } else if (layer === 'infrastructure' && p.class === 'street_lamp') {
-    out.lamps.push([x, y]);
+  } else if (layer === 'infrastructure') {
+    if (p.class === 'street_lamp') out.lamps.push([x, y]);
+    else if (p.class === 'traffic_signals') out.signals.push([x, y]);
+    else if (p.class === 'stop') out.stops.push([x, y]);
+    else if (p.class === 'crossing') out.crossings.push([x, y]);
   }
 }
 
@@ -200,6 +204,7 @@ const ROAD_CLASS = {
   motorway: 'motorway', trunk: 'trunk', primary: 'primary', secondary: 'secondary', tertiary: 'tertiary',
   residential: 'residential', living_street: 'living_street', unclassified: 'unclassified', service: 'service',
   track: 'track', path: 'path', bridleway: 'bridleway', cycleway: 'cycleway', unknown: 'road',
+  footway: 'footway', pedestrian: 'pedestrian',
 };
 
 function line(out, layer, p, pieces) {
@@ -217,7 +222,7 @@ function line(out, layer, p, pieces) {
     if (w) for (const pts of pieces) out.waterways.push({ pts, width: w });
   } else if (layer === 'infrastructure') {
     if (p.class === 'power_line' || p.class === 'minor_line') for (const pts of pieces) out.power.push({ pts, kind: p.class === 'power_line' ? 'line' : 'minor_line' });
-    else if (p.class === 'guard_rail') for (const pts of pieces) out.barriers.push({ pts, kind: 'guard_rail' });
+    else if (['guard_rail', 'fence', 'wall', 'hedge'].includes(p.class)) for (const pts of pieces) out.barriers.push({ pts, kind: p.class });
   } else if (layer === 'land' && p.class === 'tree_row') {
     for (const pts of pieces) {
       for (let k = 1; k < pts.length; k++) {
@@ -335,6 +340,7 @@ function finish(out, release) {
     const surf = parse(p.road_surface);
     const surface = Array.isArray(surf) ? surf[0]?.value : undefined;
     const level = parse(p.level_rules);
+    if (p.subclass === 'crosswalk' || p.subclass === 'steps') continue;
     const tags = {
       highway: /is_link/.test(flags) && ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'].includes(cls) ? `${cls}_link` : cls,
       surface: surface === 'paved' ? 'asphalt' : surface,
@@ -370,6 +376,7 @@ function finish(out, release) {
     source: `Overture Maps ${release}`,
     roads, buildings: out.buildings, areas: out.areas, waterways: out.waterways, rails: out.rails,
     barriers: out.barriers, trees: out.trees, lamps: out.lamps, power: out.power.map((p) => ({ pts: p.pts, kind: p.kind })),
+    signals: out.signals, stops: out.stops, crossings: out.crossings,
   };
 }
 

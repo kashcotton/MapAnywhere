@@ -3,7 +3,7 @@ import { BinWriter } from './binary.js';
 import { encodePNG } from './png.js';
 import { writeDAE } from './dae.js';
 import { LAYERS } from '../build/world.js';
-import { roadMeshes, railMeshes, waterMeshes, buildingMeshes, treeMeshes, guardrailMeshes, lampMeshes, powerMeshes } from '../build/meshes.js';
+import { roadMeshes, railMeshes, waterMeshes, buildingMeshes, treeMeshes, guardrailMeshes, lampMeshes, powerMeshes, streetMeshes } from '../build/meshes.js';
 import { sampleField, nearestIndex } from '../build/raster.js';
 import { texturePNG, canvasToJPG } from '../build/textures.js';
 import { renderOverview } from '../build/minimap.js';
@@ -31,7 +31,7 @@ export function quantizeHeights(h, maxHeight) {
   return out;
 }
 
-const GROUND = { road_asphalt: 'ASPHALT', road_dirt: 'DIRT', road_marking: 'ASPHALT', rail_track: 'GRAVEL' };
+const GROUND = { road_asphalt: 'ASPHALT', road_dirt: 'DIRT', road_marking: 'ASPHALT', rail_track: 'GRAVEL', sidewalk: 'ASPHALT', curb: 'ASPHALT' };
 
 function rotationFacing([dx, dy]) {
   const s = dx, c = -dy;
@@ -117,9 +117,12 @@ export async function exportBeamNG(world, { id, title, description, overview, on
   const shapeDir = `${L}/art/shapes/mapanywhere`;
   const shapePath = `${A}/art/shapes/mapanywhere`;
   const roadSet = roadMeshes(world);
+  const street = streetMeshes(world);
+  const paint = (m) => m.material === 'road_marking';
   const groups = [
-    { file: 'roads.dae', meshes: roadSet.filter((m) => m.material !== 'road_marking'), collision: true },
-    { file: 'markings.dae', meshes: roadSet.filter((m) => m.material === 'road_marking'), collision: false },
+    { file: 'roads.dae', meshes: roadSet.filter((m) => !paint(m)), collision: true },
+    { file: 'markings.dae', meshes: [...roadSet, ...street].filter(paint), collision: false },
+    { file: 'streetdetails.dae', meshes: street.filter((m) => !paint(m)), collision: true },
     { file: 'buildings.dae', meshes: buildingMeshes(world), collision: true },
     { file: 'trees.dae', meshes: treeMeshes(world), collision: true },
     { file: 'guardrails.dae', meshes: guardrailMeshes(world), collision: true },

@@ -43,7 +43,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('ma.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 
-const DEFAULT_OPTS = { buildings: true, houses: true, trees: true, guardrails: true, poles: true, lights: true, trails: false, satellite: false };
+const DEFAULT_OPTS = { buildings: true, houses: true, trees: true, guardrails: true, poles: true, lights: true, details: true, trails: false, satellite: false };
 const US = /^en-(US|LR|MM)$/i.test(navigator.language || '');
 const state = {
   mode: store.get('mode', 'area'),
@@ -451,6 +451,9 @@ function renderResult() {
     ['Roads', fmtLen(s.roadKm * 1000)],
     ['Buildings', s.buildings.toLocaleString()],
     ['Trees', s.trees.toLocaleString()],
+    ['Traffic lights', (s.signals || 0).toLocaleString()],
+    ['Crosswalks', (s.crosswalks || 0).toLocaleString()],
+    ['Stop signs', (s.stopSigns || 0).toLocaleString()],
     ['Guardrails', fmtLen(s.guardrailKm * 1000)],
     ['Street lights', s.lamps.toLocaleString()],
     ['Relief', imperial() ? `${Math.round(s.relief / FT).toLocaleString()} ft` : `${Math.round(s.relief)} m`],

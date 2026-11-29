@@ -40,7 +40,9 @@ test('osm parsing classifies features', () => {
   assert.equal(osm.areas.length, 2);
   assert.equal(roadSpec({ highway: 'track' }).surface, 'dirt');
   assert.equal(roadSpec({ highway: 'residential', surface: 'gravel' }).surface, 'dirt');
-  assert.equal(roadSpec({ highway: 'footway' }), null);
+  assert.equal(roadSpec({ highway: 'footway' }).sidewalk, true);
+  assert.equal(roadSpec({ highway: 'footway', footway: 'crossing' }), null);
+  assert.equal(roadSpec({ highway: 'steps' }), null);
   assert.ok(Math.abs(osm.buildings[0].height - 7.4) < 0.01);
 });
 
@@ -509,4 +511,52 @@ test('overture: polygon rings are grouped into outer rings and holes', () => {
   const polys = ov.classifyRings([outer, hole, second]);
   assert.equal(polys.length, 2);
   assert.equal(polys[0].length, 2);
+});
+
+// ---- street details ------------------------------------------------------------------------
+test('street details: lights beside the road facing traffic, signs, crossings, kerbs, shopfronts', async () => {
+  const g = makeGrid(600, 600, 2);
+  const flat = new Float32Array(g.Nx * g.Ny).fill(50);
+  // a plus-shaped junction with a signal, a stop sign and a crossing, in a block of shops
+  const shops = [];
+  for (let i = 0; i < 12; i++) for (const sy of [1, -1]) {
+    const x0 = -150 + i * 22, y0 = sy * 20;
+    shops.push({ id: i * 2 + (sy > 0 ? 1 : 0), ring: [[x0, y0], [x0 + 18, y0], [x0 + 18, y0 + sy * 15], [x0, y0 + sy * 15], [x0, y0]].map(([x, y]) => [x, y]), height: 9, kind: 'retail' });
+  }
+  const road = (id, pts, extra = {}) => ({ id, nodes: [`${id}a`, 'J'], pts, kind: 'secondary', width: 9, lanes: 2, oneway: false, prio: 7, surface: 'asphalt', bridge: false, tunnel: false, layer: 0, name: '', ...extra });
+  const data = {
+    roads: [road(1, [[-250, 0], [0, 0]]), road(2, [[0, 0], [250, 0]]), road(3, [[0, -250], [0, 0]]), road(4, [[0, 0], [0, 250]]),
+      { ...road(5, [[-200, 6], [200, 6]]), kind: 'footway', width: 1.8, prio: 0, sidewalk: true, nodes: ['s1', 's2'] }],
+    buildings: shops, areas: [], waterways: [], rails: [], barriers: [{ kind: 'fence', pts: [[100, 100], [140, 100]] }],
+    trees: [], lamps: [], power: [], signals: [[0, 0]], stops: [[0, -40]], crossings: [[-60, 0]],
+  };
+  const w = await buildWorld({ grid: g, rawHeights: flat, demRes: 5, osm: data, opts: { trees: false } });
+  assert.equal(w.signals.length, 4, 'one pole per approach on two two-way roads');
+  for (const s of w.signals) {
+    const inRoad = Math.abs(s.y) < 4.5 + 0.5 && Math.abs(s.x) < 250 || Math.abs(s.x) < 4.5 + 0.5 && Math.abs(s.y) < 250;
+    assert.ok(!inRoad, `pole at ${s.x.toFixed(1)},${s.y.toFixed(1)} is in a road`);
+    // the arm reaches back over the road the pole faces
+    assert.ok(Math.abs(s.ax * s.fy - s.ay * s.fx) > 0.9, 'arm across the traffic direction');
+  }
+  assert.equal(w.stops.length, 1);
+  assert.ok(w.stops[0].fy < 0, 'stop sign on the approach from the south faces south, toward the driver');
+  assert.equal(w.crosswalks.length, 1);
+  assert.ok(w.roads.some((r) => r.curb), 'kerbs in a built-up street');
+  assert.ok(w.roads.some((r) => r.sidewalk && r.pts[0][2] > r.pts[0][2] - 1), 'sidewalk kept');
+  assert.ok(w.buildings.some((b) => b.storefront), 'shopfronts on retail buildings');
+  const ms = sceneMeshes(w);
+  for (const mat of ['signal_head', 'stop_sign', 'curb', 'sidewalk', 'fence_wood']) assert.ok(ms.some((m) => m.material === mat), mat);
+  assert.ok(ms.some((m) => m.material.startsWith('storefront_')), 'storefront walls');
+  // kerbs stop at the junction: none inside the crossing road's carriageway
+  const kerb = ms.find((m) => m.material === 'curb');
+  for (let i = 0; i < kerb.positions.length; i += 3) {
+    const x = kerb.positions[i], y = kerb.positions[i + 1];
+    assert.ok(!(Math.abs(x) < 4.4 && Math.abs(y) < 4.4), `kerb in the junction at ${x.toFixed(1)},${y.toFixed(1)}`);
+  }
+});
+
+test('kn5: texture v is flipped for DirectX', () => {
+  const m = { name: 'q', positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0.25, 0, 1]), indices: new Uint32Array([0, 1, 2]) };
+  const k = toKN5Mesh(m, 0);
+  assert.deepEqual([...k.uvs], [0, 1, 1, 0.75, 0, 0]);
 });

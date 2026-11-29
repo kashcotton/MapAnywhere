@@ -74,6 +74,28 @@ function facade(col, glass, vary, { shutters = null, trim = null } = {}) {
   if (shutters) { ctx.fillStyle = shutters; ctx.fillRect(24, 34, 11, 58); ctx.fillRect(93, 34, 11, 58); }
   return c;
 }
+// One shop bay by the ground floor: plinth, glazing with a door, sign band.
+function storefront(band, frame, glass) {
+  const c = canvas(128);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(paintNoise(128, 49, [196, 190, 178], 8), 0, 0);
+  ctx.fillStyle = band;
+  ctx.fillRect(0, 0, 128, 26); // sign band at the top
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillRect(0, 22, 128, 4);
+  ctx.fillStyle = frame;
+  ctx.fillRect(4, 30, 120, 88);
+  ctx.fillStyle = glass;
+  ctx.fillRect(8, 34, 70, 80);
+  ctx.fillRect(86, 34, 34, 80);
+  ctx.fillStyle = 'rgba(190,215,230,0.25)';
+  ctx.fillRect(8, 34, 32, 40);
+  ctx.fillStyle = '#c9b27a';
+  ctx.fillRect(112, 74, 3, 10); // door handle
+  ctx.fillStyle = '#6f6a62';
+  ctx.fillRect(0, 118, 128, 10); // plinth at street level
+  return c;
+}
 function roofTex(col, seed) {
   const c = paintNoise(256, seed, col, 16, { speck: 0.05 });
   const ctx = c.getContext('2d');
@@ -193,6 +215,64 @@ const PAINTERS = {
   pole_steel: () => paintNoise(64, 41, [140, 144, 146], 12),
   wire: () => paintNoise(16, 42, [32, 32, 34], 4),
   ai_road: () => { const c = canvas(4); return c; },
+  sidewalk: () => {
+    const c = paintNoise(256, 43, [178, 174, 166], 10, { speck: 0.05, base: 8 });
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = 'rgba(70,70,70,0.45)';
+    ctx.fillRect(0, 0, 256, 3); // slab joint every 1.5 m (one texture repeat)
+    ctx.fillRect(0, 0, 3, 256);
+    return c;
+  },
+  curb: () => paintNoise(64, 44, [190, 188, 182], 10),
+  signal_pole: () => paintNoise(32, 45, [70, 74, 72], 6),
+  sign_post: () => paintNoise(32, 46, [150, 152, 154], 6),
+  signal_head: () => {
+    const c = canvas(64);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#1d1f1d';
+    ctx.fillRect(0, 0, 64, 64);
+    [['#c8261e', 12], ['#d79a1b', 32], ['#2aa04a', 52]].forEach(([col, y]) => {
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(32, y, 8, 0, Math.PI * 2); ctx.fill();
+    });
+    return c;
+  },
+  stop_sign: () => {
+    const c = canvas(128);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.fillStyle = '#b81d1d';
+    ctx.beginPath();
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2 + Math.PI / 8;
+      ctx.lineTo(64 + Math.cos(a) * 58, 64 + Math.sin(a) * 58);
+    }
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 34px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('STOP', 64, 66);
+    return c;
+  },
+  fence_wood: () => {
+    const c = paintNoise(128, 47, [128, 98, 68], 16);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = 'rgba(40,28,18,0.45)';
+    for (let x = 0; x < 128; x += 16) ctx.fillRect(x, 0, 2, 128);
+    return c;
+  },
+  garden_wall: () => {
+    const c = paintNoise(128, 48, [176, 168, 154], 12);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = 'rgba(60,55,50,0.25)';
+    for (let y = 0; y < 128; y += 21) ctx.fillRect(0, y, 128, 2);
+    return c;
+  },
+  storefront_a: () => storefront('#7d2b2b', '#e9e2d0', '#2b3a44'),
+  storefront_b: () => storefront('#22465e', '#d8dde2', '#2f3438'),
+  storefront_c: () => storefront('#3c5a35', '#ece6d6', '#333a36'),
   tree_bark: () => paintNoise(64, 28, [84, 64, 46], 16),
   tree_leaves: () => paintNoise(128, 29, [64, 104, 44], 30, { hueVary: 20 }),
   tree_conifer: () => paintNoise(128, 30, [40, 72, 42], 22, { hueVary: 10 }),

@@ -112,7 +112,10 @@ export function toKN5Mesh(mesh, materialId, extra = {}) {
   for (let t = 0; t < indices.length; t += 3) {
     I[t] = indices[t]; I[t + 1] = indices[t + 2]; I[t + 2] = indices[t + 1];
   }
-  return { type: 'mesh', name: mesh.name, positions: P, normals: Nn, uvs, tangents: T, indices: I, materialId, ...extra };
+  // meshes use v = 0 at the bottom of an image; DirectX puts it at the top
+  const UV = new Float32Array(uvs.length);
+  for (let i = 0; i < uvs.length; i += 2) { UV[i] = uvs[i]; UV[i + 1] = 1 - uvs[i + 1]; }
+  return { type: 'mesh', name: mesh.name, positions: P, normals: Nn, uvs: UV, tangents: T, indices: I, materialId, ...extra };
 }
 
 export function kn5Dummy(name, [x, y, z], [dx, dy] = [0, 1]) {

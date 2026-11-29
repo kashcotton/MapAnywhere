@@ -120,9 +120,22 @@ export function roadMeshes(world) {
   const asphalt = new MeshSet('1ROAD_asphalt', 'road_asphalt', 'ROAD');
   const dirt = new MeshSet('1DIRT_road', 'road_dirt', 'DIRT');
   const lines = new MeshSet('road_lines', 'road_marking', null);
+  const walk = new MeshSet('1ROAD_sidewalk', 'sidewalk', 'ROAD');
+  const curb = new MeshSet('1ROAD_curb', 'curb', 'ROAD');
   for (const r of world.roads) {
     const w = r.width / 2;
     const lift = 0.03 + r.prio * 0.004;
+    if (r.sidewalk) {
+      ribbon(walk, r.pts, [{ o: -w - 0.25, dz: -0.3, u: 0 }, { o: -w, u: 0.05 }, { o: w, u: 0.95 }, { o: w + 0.25, dz: -0.3, u: 1 }], 1.5, 0.02);
+      continue;
+    }
+    if (r.curb) {
+      // kerb stone along each edge: a 15 cm step up and a 30 cm top, in runs that stop at junctions
+      for (const s of [-1, 1]) {
+        const cols = [{ o: s * (w - 0.02), u: 0 }, { o: s * w, dz: 0.15, u: 0.3 }, { o: s * (w + 0.3), dz: 0.15, u: 0.7 }, { o: s * (w + 0.32), dz: -0.2, u: 1 }];
+        for (const [a, b] of r.curb[s] || []) ribbon(curb, r.pts.slice(a, b + 1), s > 0 ? cols : cols.slice().reverse(), 1, lift);
+      }
+    }
     const skirtOut = 1.0, skirtDown = r.bridge ? 0.6 : 0.45;
     const cols = [
       { o: -w - skirtOut, dz: -skirtDown, u: 0 },
@@ -150,7 +163,7 @@ export function roadMeshes(world) {
     if (r.oneway && lanes >= 2) for (let k = 1; k < lanes; k++) stripe(-w + (2 * w * k) / lanes, 3, 9);
     if (r.prio >= 6) { stripe(-w + 0.35, 0, 0, 0.08); stripe(w - 0.35, 0, 0, 0.08); }
   }
-  return [...asphalt.finish(), ...dirt.finish(), ...lines.finish()];
+  return [...asphalt.finish(), ...dirt.finish(), ...lines.finish(), ...walk.finish(), ...curb.finish()];
 }
 
 export function railMeshes(world) {
@@ -261,22 +274,34 @@ export function buildingMeshes(world) {
     const nEdges = ring.length - 1;
     const walls = set(b.wall, true);
     const floorH = b.house ? 2.9 : 3.3;
-    const vTop = Math.max(1, Math.round((b.top - b.base) / floorH));
+    const shop = b.storefront ? set(b.storefront, true) : null;
+    // shop band runs from the ground to 4 m above the highest ground under the building
+    const split = shop ? Math.min(b.top - 1, (b.groundHi ?? b.base) + 4) : b.base;
+    const vTop = Math.max(1, Math.round((b.top - split) / floorH));
     let u = 0;
     let longest = null;
+    const quad = (m, px, py, qx, qy, z0, z1, u0, u1, v0, v1) => {
+      const s = m.reserve(4);
+      m.v(px, py, z0, u0, v0);
+      m.v(qx, qy, z0, u1, v0);
+      m.v(qx, qy, z1, u1, v1);
+      m.v(px, py, z1, u0, v1);
+      m.tri(s, s + 1, s + 2);
+      m.tri(s, s + 2, s + 3);
+    };
     for (let k = 0; k < nEdges; k++) {
       const [px, py] = ring[k], [qx, qy] = ring[k + 1];
       const len = Math.hypot(qx - px, qy - py);
       if (len < 0.05) continue;
       if (!longest || len > longest.len) longest = { k, len };
       const u1 = u + Math.max(1, Math.round(len / 3.5));
-      const s = walls.reserve(4);
-      walls.v(px, py, b.base, u, 0);
-      walls.v(qx, qy, b.base, u1, 0);
-      walls.v(qx, qy, b.top, u1, vTop);
-      walls.v(px, py, b.top, u, vTop);
-      walls.tri(s, s + 1, s + 2);
-      walls.tri(s, s + 2, s + 3);
+      if (shop) {
+        // the shop texture's bottom row is the pavement line, so stretch only the top
+        quad(shop, px, py, qx, qy, b.base, split, u / 1.6, u1 / 1.6, 0, 1);
+        quad(walls, px, py, qx, qy, split, b.top, u, u1, 0, vTop);
+      } else {
+        quad(walls, px, py, qx, qy, b.base, b.top, u, u1, 0, vTop);
+      }
       u = u1;
     }
     const roofSet = set(b.roof, false);
@@ -319,7 +344,7 @@ export function buildingMeshes(world) {
       for (let k = 0; k < nEdges; k++) flatSet.v(flat[2 * k], flat[2 * k + 1], b.top, flat[2 * k] / 6, flat[2 * k + 1] / 6);
       for (let t = 0; t < tris.length; t += 3) addTriCCW(flatSet, flat, s, tris[t], tris[t + 1], tris[t + 2]);
     }
-    if (b.door && longest && longest.len > 3) {
+    if (b.door && !shop && longest && longest.len > 3) {
       const [px, py] = ring[longest.k], [qx, qy] = ring[longest.k + 1];
       const dx = (qx - px) / longest.len, dy = (qy - py) / longest.len;
       const nx = dy, ny = -dx;
@@ -551,7 +576,7 @@ export function terrainMeshes(world, spacing, { mode = 'layers', chunkCells = 12
               g.remap.set(key, id);
               const x = grid.x0 + II * sp, y = grid.y0 + JJ * sp;
               g.p.push(x, y, ch[key]);
-              if (mode === 'satellite') g.uv.push((x - cx0) / chunkSize, 1 - (y - cy0) / chunkSize);
+              if (mode === 'satellite') g.uv.push((x - cx0) / chunkSize, (y - cy0) / chunkSize);
               else g.uv.push(x / 8, y / 8);
             }
             return id;
@@ -580,6 +605,80 @@ export function terrainMeshes(world, spacing, { mode = 'layers', chunkCells = 12
   return out;
 }
 
+export function streetMeshes(world) {
+  const poles = new MeshSet('signal_poles', 'signal_pole', null);
+  const heads = new MeshSet('signal_heads', 'signal_head', null);
+  const posts = new MeshSet('sign_posts', 'sign_post', null);
+  const signs = new MeshSet('stop_signs', 'stop_sign', null);
+  const zebra = new MeshSet('crosswalks', 'road_marking', null);
+  const fence = new MeshSet('1WALL_fence', 'fence_wood', 'WALL');
+  const wall = new MeshSet('1WALL_garden_wall', 'garden_wall', 'WALL');
+  const hedge = new MeshSet('hedges', 'tree_leaves', null);
+
+  for (const s of world.signals || []) {
+    prism(poles, s.x, s.y, s.z - 0.3, 0.13, 6.4, 8, 0);
+    box(poles, s.x + (s.ax * s.arm) / 2, s.y + (s.ay * s.arm) / 2, s.z + 5.75, s.arm / 2, 0.07, 0.09, [s.ax, s.ay]);
+    // two heads hang from the arm, facing oncoming traffic
+    for (const f of [0.55, 0.95]) box(heads, s.x + s.ax * s.arm * f, s.y + s.ay * s.arm * f, s.z + 4.6, 0.17, 0.2, 1.1, [s.fx, s.fy]);
+  }
+
+  for (const s of world.stops || []) {
+    prism(posts, s.x, s.y, s.z - 0.3, 0.035, 2.5, 6, 0);
+    const cz = s.z + 2.05, r = 0.38;
+    const rx = -s.fy, ry = s.fx;
+    // octagon: triangles (centre, k, k+1) face along (fx, fy), toward the driver
+    const disc = (set, shift, uvs) => {
+      const c = set.reserve(9);
+      const ox = s.x + s.fx * shift, oy = s.y + s.fy * shift;
+      set.v(ox, oy, cz, 0.5, 0.5);
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2 + Math.PI / 8;
+        set.v(ox + rx * Math.cos(a) * r, oy + ry * Math.cos(a) * r, cz + Math.sin(a) * r, uvs ? 0.5 + Math.cos(a) * 0.5 : 0.5, uvs ? 0.5 + Math.sin(a) * 0.5 : 0.5);
+      }
+      return c;
+    };
+    const f = disc(signs, 0.02, true);
+    for (let k = 0; k < 8; k++) signs.tri(f, f + 1 + k, f + 1 + ((k + 1) % 8));
+    const b = disc(posts, 0.005, false);
+    for (let k = 0; k < 8; k++) posts.tri(b, b + 1 + ((k + 1) % 8), b + 1 + k);
+  }
+
+  for (const c of world.crosswalks || []) {
+    // stripes run along the road, spaced across it
+    const n = Math.max(2, Math.floor((c.width - 0.6) / 1.0));
+    const nx = -c.dy, ny = c.dx;
+    for (let i = 0; i < n; i++) {
+      const o = -((n - 1) * 1.0) / 2 + i * 1.0;
+      const x = c.x + nx * o, y = c.y + ny * o;
+      const s = zebra.reserve(4);
+      const len = 1.6, w = 0.25;
+      for (const [a, b] of [[-len, -w], [len, -w], [len, w], [-len, w]]) zebra.v(x + c.dx * a + nx * b, y + c.dy * a + ny * b, c.z, (a + len) / (2 * len), (b + w) / (2 * w));
+      zebra.tri(s, s + 1, s + 2);
+      zebra.tri(s, s + 2, s + 3);
+    }
+  }
+
+  // two-sided ribbons, so walls and fences look right from either side
+  const both = (set, pts, cols, v) => { ribbon(set, pts, cols, v, 0); ribbon(set, pts, cols.slice().reverse(), v, 0); };
+  for (const f of world.fences || []) {
+    if (f.kind === 'hedge') {
+      both(hedge, f.pts, [{ o: -0.4, dz: -0.05, u: 0 }, { o: -0.4, dz: 1.3, u: 0.4 }, { o: 0.4, dz: 1.3, u: 0.6 }, { o: 0.4, dz: -0.05, u: 1 }], 2);
+    } else if (f.kind === 'wall') {
+      both(wall, f.pts, [{ o: -0.15, dz: -0.2, u: 0 }, { o: -0.15, dz: 1.6, u: 0.45 }, { o: 0.15, dz: 1.6, u: 0.55 }, { o: 0.15, dz: -0.2, u: 1 }], 3);
+    } else {
+      both(fence, f.pts, [{ o: 0, dz: -0.1, u: 0 }, { o: 0, dz: 1.7, u: 1 }], 2.4);
+      let acc = 0;
+      for (let k = 1; k < f.pts.length; k++) {
+        acc += Math.hypot(f.pts[k][0] - f.pts[k - 1][0], f.pts[k][1] - f.pts[k - 1][1]);
+        if (acc < 2.4 && k < f.pts.length - 1) continue;
+        acc = 0;
+        box(fence, f.pts[k][0], f.pts[k][1], f.pts[k][2] - 0.3, 0.06, 0.06, 2.05);
+      }
+    }
+  }
+  return [poles, heads, posts, signs, zebra, fence, wall, hedge].flatMap((m) => m.finish());
+}
+
 export function sceneMeshes(world) {
   return [
     ...roadMeshes(world),
@@ -590,6 +689,7 @@ export function sceneMeshes(world) {
     ...guardrailMeshes(world),
     ...lampMeshes(world),
     ...powerMeshes(world),
+    ...streetMeshes(world),
   ];
 }
 

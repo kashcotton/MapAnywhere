@@ -144,14 +144,16 @@ export const GUIDES = [
   <li>Terrain shape from public elevation data (lidar where available, 30 m radar elsewhere, smoothed).</li>
   <li>Every road's path, width, lanes, one-way, bridges and surface, from OpenStreetMap.</li>
   <li>Building footprints and heights, forests, water, rivers, farmland, power lines, mapped street lights and guardrails.</li>
+  <li>Traffic lights, stop signs, crosswalks, sidewalks and fences, where they've been mapped (often from street-level photos).</li>
 </ul>
 <h3>Generated</h3>
 <ul>
   <li>Road surfaces are smoothed and the ground is cut and filled around them so they're drivable.</li>
-  <li>House roofs, doors and colours are picked to look plausible, not surveyed.</li>
+  <li>House roofs, doors, shopfronts and colours are picked to look plausible, not surveyed.</li>
+  <li>Kerbs are added along streets in built-up areas.</li>
   <li>Trees are placed inside mapped forests. Guardrails are added on bridges and drop-offs. Street lights are added along town roads.</li>
 </ul>
 <h3>Not included</h3>
-<ul><li>Tunnels, signs, traffic lights and road paint beyond lane lines.</li></ul>`,
+<ul><li>Tunnels, street names, speed-limit and direction signs, and real building facades.</li></ul>`,
   },
 ];

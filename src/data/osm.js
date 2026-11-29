@@ -22,10 +22,10 @@ export function osmQuery(f, timeout = 90) {
   way["waterway"~"^(riverbank|river|stream|canal)$"]${f};
   way["amenity"="parking"]${f};
   way["railway"="rail"]${f};
-  way["barrier"~"^(wall|guard_rail|retaining_wall)$"]${f};
+  way["barrier"~"^(wall|guard_rail|retaining_wall|fence|hedge)$"]${f};
   way["power"~"^(line|minor_line)$"]${f};
   node["natural"="tree"]${f};
-  node["highway"="street_lamp"]${f};
+  node["highway"~"^(street_lamp|traffic_signals|stop|crossing)$"]${f};
 );
 out geom qt;`;
 }
@@ -248,6 +248,9 @@ const ROAD_SPEC = {
   path: { w: 1.8, lanes: 1, prio: 0, dirt: true, trail: true },
   bridleway: { w: 2.2, lanes: 1, prio: 0, dirt: true, trail: true },
   cycleway: { w: 2.2, lanes: 1, prio: 0, trail: true },
+  // sidewalks and plazas (the "Street details" option)
+  footway: { w: 1.8, lanes: 1, prio: 0, sidewalk: true },
+  pedestrian: { w: 4, lanes: 1, prio: 0, sidewalk: true },
 };
 const UNPAVED = /^(unpaved|gravel|fine_gravel|dirt|earth|ground|grass|sand|mud|compacted|pebblestone|woodchips)$/;
 
@@ -264,8 +267,10 @@ export function roadSpec(tags) {
   if (!(lanes > 0)) lanes = spec.lanes;
   const dirt = spec.dirt ? !/^(asphalt|paved|concrete)/.test(tags.surface || '') : UNPAVED.test(tags.surface || '');
   if (spec.trail && !(spec.dirt || UNPAVED.test(tags.surface || '')) && tags.highway === 'cycleway') return null;
+  if (spec.sidewalk && (tags.footway === 'crossing' || tags.indoor === 'yes' || UNPAVED.test(tags.surface || ''))) return null;
   return {
     trail: !!spec.trail,
+    sidewalk: !!spec.sidewalk,
     kind: tags.highway,
     width,
     lanes,
@@ -340,7 +345,7 @@ export function buildingHeight(t) {
 }
 
 export function parseOSM(json, proj) {
-  const roads = [], buildings = [], areas = [], waterways = [], rails = [], barriers = [], trees = [], lamps = [], power = [];
+  const roads = [], buildings = [], areas = [], waterways = [], rails = [], barriers = [], trees = [], lamps = [], power = [], signals = [], stops = [], crossings = [];
   const P = (g) => g.map((p) => proj.toLocal(p.lat, p.lon));
   for (const el of json.elements || []) {
     const t = el.tags || {};
@@ -350,6 +355,9 @@ export function parseOSM(json, proj) {
         trees.push({ x, y, leaf: leafOf(t), height: parseFloat(t.height) || 0, crown: parseFloat(t.diameter_crown) || 0 });
       }
       else if (t.highway === 'street_lamp') lamps.push(proj.toLocal(el.lat, el.lon));
+      else if (t.highway === 'traffic_signals') signals.push(proj.toLocal(el.lat, el.lon));
+      else if (t.highway === 'stop') stops.push(proj.toLocal(el.lat, el.lon));
+      else if (t.highway === 'crossing') crossings.push(proj.toLocal(el.lat, el.lon));
       continue;
     }
     if (el.type === 'way' && el.geometry) {
@@ -386,5 +394,5 @@ export function parseOSM(json, proj) {
       if (at && outerRings.length) areas.push({ type: at, rings: [...outerRings, ...joinRings(inners)], leaf: leafOf(t) });
     }
   }
-  return { roads, buildings, areas, waterways, rails, barriers, trees, lamps, power };
+  return { roads, buildings, areas, waterways, rails, barriers, trees, lamps, power, signals, stops, crossings };
 }

@@ -57,6 +57,8 @@ function wallFromColour(c, house) {
   if (r > b + 20) return 'wall_plaster_warm';
   return house ? 'wall_siding' : 'wall_concrete';
 }
+const SHOPS = /^(commercial|retail|shop|shops|supermarket|kiosk|mixed_use|hotel|office)$/;
+const STOREFRONTS = ['storefront_a', 'storefront_b', 'storefront_c'];
 const HOUSEY = /^(house|detached|semidetached_house|bungalow|residential|yes|terrace|farm|cabin|hut|garage|garages|shed|barn|farm_auxiliary|static_caravan)$/;
 
 const smoothstep = (a, b, x) => {
@@ -67,7 +69,7 @@ const hash = (n) => { let x = (n | 0) ^ 0x9e3779b9; x = Math.imul(x ^ (x >>> 16)
 
 export const DEFAULT_OPTS = {
   buildings: true, houses: true, trees: true, maxTrees: 15000, guardrails: true,
-  poles: true, lights: true, trails: false, seed: 1337,
+  poles: true, lights: true, trails: false, details: true, seed: 1337,
 };
 
 export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = null, corridor = 0, opts = {}, onStep = () => {} }) {
@@ -154,7 +156,7 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
 
   await tick('Laying roads');
   const nodeUse = new Map();
-  const osmRoads = osm.roads.filter((r) => o.trails || !r.trail);
+  const osmRoads = osm.roads.filter((r) => (o.trails || !r.trail) && (o.details || !r.sidewalk));
   for (const r of osmRoads) for (const n of r.nodes || []) nodeUse.set(n, (nodeUse.get(n) || 0) + 1);
   const roads = [];
   for (const r of osmRoads) {
@@ -171,7 +173,8 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
         for (let s = 1; s < pts2.length; s++) acc.push((total += Math.hypot(pts2[s][0] - pts2[s - 1][0], pts2[s][1] - pts2[s - 1][1])));
         pts = pts2.map(([x, y], s) => [x, y, za + (zb - za) * (acc[s] / (total || 1))]);
       } else {
-        pts = pts2.map(([x, y]) => [x, y, fieldAt(x, y)]);
+        // sidewalks sit a kerb's height above the road
+        pts = pts2.map(([x, y]) => [x, y, fieldAt(x, y) + (r.sidewalk ? 0.14 : 0)]);
       }
       roads.push({
         ...r,
@@ -205,7 +208,7 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
     };
     for (const r of roads) {
       if (r.bridge) continue;
-      flatten(r.pts, r.width, r.surface === 'dirt' ? L.Dirt : L.Asphalt, r.trail ? 1.5 : Math.min(10, 3 + r.width * 0.35));
+      flatten(r.pts, r.width, r.sidewalk ? L.Concrete : r.surface === 'dirt' ? L.Dirt : L.Asphalt, r.trail || r.sidewalk ? 1.5 : Math.min(10, 3 + r.width * 0.35));
     }
     for (const rl of osm.rails) {
       for (const piece of clip(rl.pts, 3)) {
@@ -270,6 +273,7 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
       const pieces = b.id != null ? pieceCount.get(b.id) : 1;
       if (pieces > 1) { lo = groupLo.get(b.id) ?? lo; hi = groupHi.get(b.id) ?? hi; }
       if (roadExcess[nearestIndex(grid, c[0], c[1])] < -0.5 && area < 400) continue;
+      const commercialLand = layers[nearestIndex(grid, c[0], c[1])] === L.Concrete;
       fillPolygon([b.ring], grid, (k) => { bmask[k] = 1; treeDensity[k] = 0; if (layers[k] !== L.Asphalt) layers[k] = L.Concrete; });
       const hs = hash(b.id || Math.round(c[0] * 7 + c[1] * 13));
       const isHouse = o.houses && pieces === 1 && area < 350 && b.height <= 12 && HOUSEY.test(b.kind || 'yes') && b.roof !== 'flat';
@@ -285,8 +289,16 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
         roof: isHouse ? roofFromColour(b.roofColour) || ROOFS_PITCHED[(hs >>> 4) % ROOFS_PITCHED.length] : 'roof_flat',
         pitch: isHouse ? (28 + ((hs >>> 8) % 12)) * (Math.PI / 180) : 0,
         door: o.houses,
+        groundHi: hi,
+        shopCandidate: o.houses && !isHouse && area >= 60 && b.height >= 4.5 && (SHOPS.test(b.kind || '') || (b.kind === 'yes' && commercialLand)),
+        hs,
       });
     }
+  }
+  const urban = urbanTest(buildings);
+  for (const b of buildings) {
+    // ground-floor shops on commercial buildings in built-up streets
+    b.storefront = b.shopCandidate && urban(b.ring[0][0], b.ring[0][1]) ? STOREFRONTS[b.hs % STOREFRONTS.length] : null;
   }
 
   await tick('Planting trees');
@@ -343,7 +355,7 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
       }
     }
     for (const r of roads) {
-      if (r.trail || r.surface !== 'asphalt' || r.prio < 3) continue;
+      if (r.trail || r.sidewalk || r.surface !== 'asphalt' || r.prio < 3) continue;
       const w = r.width / 2;
       for (const side of [1, -1]) {
         let run = [];
@@ -378,25 +390,12 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
       seenLamp.add(key);
       lamps.push([x, y, zAt(x, y), dx, dy]);
     };
-    const C = 60;
-    const occ = new Map();
-    for (const b of buildings) {
-      const [x, y] = b.ring[0];
-      const key = `${Math.floor(x / C)},${Math.floor(y / C)}`;
-      occ.set(key, (occ.get(key) || 0) + 1);
-    }
-    const urban = (x, y) => {
-      let n = 0;
-      const cx = Math.floor(x / C), cy = Math.floor(y / C);
-      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) n += occ.get(`${cx + a},${cy + b}`) || 0;
-      return n >= 6;
-    };
     for (const [x, y] of osm.lamps) {
       if (!inside(grid, x, y, 2) || (keep && !keep(x, y))) continue;
       add(x, y, 0, 0);
     }
     for (const r of roads) {
-      if (r.trail || r.surface !== 'asphalt' || r.prio < 4 || r.bridge) continue;
+      if (r.trail || r.sidewalk || r.surface !== 'asphalt' || r.prio < 4 || r.bridge) continue;
       let acc = 0, n = 0;
       for (let k = 1; k < r.pts.length; k++) {
         acc += Math.hypot(r.pts[k][0] - r.pts[k - 1][0], r.pts[k][1] - r.pts[k - 1][1]);
@@ -438,6 +437,9 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
     }
   }
 
+  await tick('Adding street details');
+  const details = o.details ? streetDetails({ roads, osm, zAt, inside: (x, y) => inside(grid, x, y, 2) && (!keep || keep(x, y)), urban, clip }) : { signals: [], stops: [], crosswalks: [], fences: [] };
+
   await tick('Choosing spawn point');
   let routeInfo = null;
   let spawn;
@@ -457,7 +459,7 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
     grid, cell, width: grid.width, height: grid.height,
     baseElevation, maxHeight: maxH,
     heights: h, layers, roadExcess, mask,
-    roads, rails, rivers, water, buildings, trees, guardrails, lamps, powerLines,
+    roads, rails, rivers, water, buildings, trees, guardrails, lamps, powerLines, ...details,
     route: routeInfo, spawn,
     stats: {
       roadKm: roads.reduce((s, r) => s + polyLen(r.pts), 0) / 1000,
@@ -467,6 +469,9 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
       guardrailKm: guardrails.reduce((s, g) => s + polyLen(g.pts), 0) / 1000,
       poles: powerLines.reduce((s, p) => s + p.poles.length, 0),
       lamps: lamps.length,
+      signals: details.signals.length,
+      crosswalks: details.crosswalks.length,
+      stopSigns: details.stops.length,
       relief: max - min,
     },
   };
@@ -484,6 +489,171 @@ export function despike(h, Nx, Ny, cell, limit = 80) {
     if (!n) break;
   }
   return fixed;
+}
+
+// Built-up area test: enough buildings within ~90 m.
+function urbanTest(buildings) {
+  const C = 60;
+  const occ = new Map();
+  for (const b of buildings) {
+    const [x, y] = b.ring[0];
+    const key = `${Math.floor(x / C)},${Math.floor(y / C)}`;
+    occ.set(key, (occ.get(key) || 0) + 1);
+  }
+  return (x, y) => {
+    let n = 0;
+    const cx = Math.floor(x / C), cy = Math.floor(y / C);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) n += occ.get(`${cx + a},${cy + b}`) || 0;
+    return n >= 6;
+  };
+}
+
+// Traffic lights, stop signs, crosswalks, kerbs and fences, placed against the real road
+// network so they sit on the right side and face the right way.
+function streetDetails({ roads, osm, zAt, inside, urban, clip }) {
+  const C = 20;
+  const index = new Map();
+  const drivable = roads.filter((r) => !r.trail && !r.sidewalk);
+  for (const r of drivable) {
+    for (let k = 0; k < r.pts.length; k++) {
+      const key = `${Math.floor(r.pts[k][0] / C)},${Math.floor(r.pts[k][1] / C)}`;
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push([r, k]);
+    }
+  }
+  const near = (x, y, maxD) => {
+    const cx = Math.floor(x / C), cy = Math.floor(y / C), found = new Map();
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      for (const [r, k] of index.get(`${cx + a},${cy + b}`) || []) {
+        const d = Math.hypot(r.pts[k][0] - x, r.pts[k][1] - y);
+        if (d > maxD) continue;
+        const prev = found.get(r);
+        if (!prev || d < prev.d) found.set(r, { r, k, d });
+      }
+    }
+    return [...found.values()].sort((p, q) => p.d - q.d);
+  };
+  const dirAt = (r, k) => {
+    const a = r.pts[Math.max(0, k - 2)], b = r.pts[Math.min(r.pts.length - 1, k + 2)];
+    const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1;
+    return [dx / l, dy / l];
+  };
+  const lift = (r) => 0.03 + r.prio * 0.004;
+  // true when (x, y) is clear of every carriageway (with a margin)
+  const clear = (x, y, margin = 0.6, skip = null) => {
+    const cx = Math.floor(x / C), cy = Math.floor(y / C);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      for (const [r, k] of index.get(`${cx + a},${cy + b}`) || []) {
+        if (k === 0 || r === skip) continue;
+        const [ax, ay] = r.pts[k - 1], [bx, by] = r.pts[k];
+        const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1e-9;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2));
+        if (Math.hypot(ax + t * dx - x, ay + t * dy - y) < r.width / 2 + margin) return false;
+      }
+    }
+    return true;
+  };
+  const cluster = (pts, radius) => {
+    const out = [];
+    for (const [x, y] of pts) if (!out.some((c) => Math.hypot(c[0] - x, c[1] - y) < radius)) out.push([x, y]);
+    return out;
+  };
+
+  // traffic lights: one pole per approach, on the right, arm reaching over the lanes
+  const signals = [];
+  for (const [x, y] of cluster(osm.signals || [], 18)) {
+    if (!inside(x, y) || signals.length > 3000) continue;
+    const roadsHere = [];
+    for (const hit of near(x, y, 22)) {
+      const d = dirAt(hit.r, hit.k);
+      if (roadsHere.some((o) => Math.abs(o.d[0] * d[0] + o.d[1] * d[1]) > 0.7)) continue;
+      roadsHere.push({ ...hit, d });
+      if (roadsHere.length === 2) break;
+    }
+    for (const { r, k, d } of roadsHere) {
+      const p = r.pts[k];
+      const off = r.width / 2 + 1.4;
+      for (const s of r.oneway ? [1] : [1, -1]) {
+        const travel = [d[0] * s, d[1] * s];
+        const right = [travel[1], -travel[0]];
+        // stand back from the junction on the near side; step further back or out if that
+        // spot is in another road, and leave the pole out if nowhere is clear
+        let spot = null;
+        for (const back of [8, 12, 16, 5]) {
+          for (const extra of [0, 1.5]) {
+            const px = p[0] + right[0] * (off + extra) - travel[0] * back, py = p[1] + right[1] * (off + extra) - travel[1] * back;
+            if (clear(px, py)) { spot = [px, py, extra]; break; }
+          }
+          if (spot) break;
+        }
+        if (!spot) continue;
+        const [px, py, extra] = spot;
+        signals.push({ x: px, y: py, z: zAt(px, py), ax: -right[0], ay: -right[1], arm: Math.min(r.width / 2 + 0.6 + extra, 8), fx: -travel[0], fy: -travel[1] });
+      }
+    }
+  }
+
+  // stop signs: on the right of the approach, facing the driver who has to stop
+  const stops = [];
+  for (const [x, y] of cluster(osm.stops || [], 6)) {
+    if (!inside(x, y)) continue;
+    const hit = near(x, y, 14)[0];
+    if (!hit) continue;
+    const { r, k } = hit;
+    const toEnd = k > r.pts.length / 2 ? 1 : -1; // drivers head for the nearer junction
+    const d = dirAt(r, k);
+    const travel = [d[0] * toEnd, d[1] * toEnd];
+    const right = [travel[1], -travel[0]];
+    const off = r.width / 2 + 0.9;
+    const px = r.pts[k][0] + right[0] * off, py = r.pts[k][1] + right[1] * off;
+    if (!clear(px, py, 0.3)) continue;
+    stops.push({ x: px, y: py, z: zAt(px, py), fx: -travel[0], fy: -travel[1] });
+  }
+
+  // zebra crossings painted across the road
+  const crosswalks = [];
+  for (const [x, y] of cluster(osm.crossings || [], 8)) {
+    if (!inside(x, y)) continue;
+    const hit = near(x, y, 5)[0];
+    if (!hit || hit.r.prio < 2 || hit.r.bridge) continue;
+    const { r, k } = hit;
+    const d = dirAt(r, k);
+    crosswalks.push({ x: r.pts[k][0], y: r.pts[k][1], z: r.pts[k][2] + lift(r) + 0.014, dx: d[0], dy: d[1], width: r.width });
+  }
+
+  // kerbs along paved streets in built-up areas, broken wherever another road joins or
+  // crosses so they never run across a junction
+  for (const r of drivable) {
+    if (r.surface !== 'asphalt' || r.prio < 3 || r.prio > 8 || r.bridge || r.width < 5) continue;
+    const mid = r.pts[r.pts.length >> 1];
+    if (!urban(mid[0], mid[1])) continue;
+    r.curb = {};
+    for (const side of [1, -1]) {
+      const runs = [];
+      let start = -1;
+      for (let k = 0; k <= r.pts.length; k++) {
+        let ok = false;
+        if (k < r.pts.length) {
+          const [nx, ny] = (() => { const d = dirAt(r, k); return [-d[1] * side, d[0] * side]; })();
+          const off = r.width / 2 + 0.15;
+          ok = clear(r.pts[k][0] + nx * off, r.pts[k][1] + ny * off, 0.4, r);
+        }
+        if (ok && start < 0) start = k;
+        if (!ok && start >= 0) { if (k - start >= 3) runs.push([start, k - 1]); start = -1; }
+      }
+      r.curb[side] = runs;
+    }
+  }
+
+  const fences = [];
+  for (const b of osm.barriers || []) {
+    if (!['fence', 'wall', 'hedge'].includes(b.kind)) continue;
+    for (const piece of clip(b.pts, 2)) {
+      const pts = densify(piece, 3).map(([px, py]) => [px, py, zAt(px, py)]);
+      if (pts.length >= 2) fences.push({ kind: b.kind, pts });
+    }
+  }
+  return { signals, stops, crosswalks, fences };
 }
 
 function routeData(pts) {
@@ -529,7 +699,7 @@ export function pickSpawn(roads, gridLength = 110) {
   let best = null;
   for (const needRoom of [true, false]) {
     for (const r of roads) {
-      if (r.bridge || r.trail || r.pts.length < 6) continue;
+      if (r.bridge || r.trail || r.sidewalk || r.pts.length < 6) continue;
       const prioBonus = r.prio * 35 + (r.surface === 'asphalt' ? 60 : 0);
       let acc = 0;
       for (let k = 1; k < r.pts.length - 3; k++) {

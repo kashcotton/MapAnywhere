@@ -36,6 +36,8 @@ Pick a stretch of road or draw a box around a town, hit **Build map**, look at i
 - Buildings at their mapped heights, with detailed houses (pitched roofs, doors, windows, varied walls)
 - Forests, parks, water, rivers, farmland, rail lines
 - Guardrails (mapped ones, plus every bridge and roadside drop-off), utility poles with wires, street lights
+- Street details where they're mapped (much of it from street-level photos): traffic lights on mast arms facing each approach, stop signs, zebra crosswalks, sidewalks, kerbs that stop at junctions, fences, walls and hedges
+- Shopfronts on the ground floor of commercial buildings
 - Optional trails and a satellite ground texture
 
 **Per game**
