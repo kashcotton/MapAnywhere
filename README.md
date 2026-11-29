@@ -13,6 +13,10 @@
 </p>
 
 <p align="center">
+  <b><a href="https://mapanywhere.codelazy.org">mapanywhere.codelazy.org</a></b>
+</p>
+
+<p align="center">
   <img src="docs/road-mode.png" alt="Planning a route along US 129, the Tail of the Dragon" width="900">
 </p>
 
@@ -52,7 +56,7 @@ There's also an **Other engines** export (16-bit heightmap, landcover masks, an 
 
 ## Using it
 
-Open the app, then:
+Open [mapanywhere.codelazy.org](https://mapanywhere.codelazy.org), then:
 
 1. Search for a place, or just pan the map.
 2. Pick **Road** or **Area** and set it up on the map.
@@ -81,7 +85,7 @@ npm test         # file format and geometry tests
 npm run build    # static site in dist/, host it anywhere
 ```
 
-The build is a plain static site, so any static host works. Pushing to `main` deploys it to GitHub Pages through the included workflow.
+The build is a plain static site, so any static host works. The live site runs on Cloudflare Workers static assets (`wrangler.jsonc`): pushing to `main` builds and deploys it. Set `VITE_SITE_URL` to your own address if you host a copy, so link previews point at the right place.
 
 ## How it works
 
