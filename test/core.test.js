@@ -10,7 +10,7 @@ import { writeDAE } from '../src/export/dae.js';
 import { encodePNG, decodePNG } from '../src/export/png.js';
 import { makeProjection } from '../src/data/geo.js';
 import { sampleField, makeGrid } from '../src/build/raster.js';
-import { parseOSM, roadSpec } from '../src/data/osm.js';
+import { parseOSM, roadSpec, fetchOSM, tileBox, routePieces } from '../src/data/osm.js';
 
 const size = 512, N = 256;
 const grid = makeGrid(size, size, 2);
@@ -344,4 +344,169 @@ test('despike removes isolated elevation glitches but keeps real slopes', () => 
   let changed = 0;
   for (let k = 0; k < h.length; k++) if (Math.abs(h[k] - slope[k]) > 1e-3 && k !== 20 * Nx + 20 && k !== 40 * Nx + 10) changed++;
   assert.equal(changed, 0);
+});
+
+
+const FAST = { backoff: [0], busyWaits: [0, 0, 0, 0] };
+const BOX = [{ box: { s: 0, w: 0, n: 0.001, e: 0.001 } }];
+const ok = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
+const bboxOf = (init) => decodeURIComponent(init.body).match(/\((-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\)/).slice(1).map(Number);
+
+test('map data: heavy areas are split until they fit, results merged without duplicates', async () => {
+  const calls = [];
+  const fake = async (url, init) => {
+    const [s, w, n, e] = bboxOf(init);
+    calls.push(url);
+    // pretend anything bigger than 0.01° is too much for the server
+    if (n - s > 0.0101) return ok({ elements: [{ type: 'way', id: 1 }], remark: 'runtime error: Query run out of memory using about 2048 MB of RAM.' });
+    return ok({ elements: [{ type: 'way', id: 1 }, { type: 'node', id: Math.round(s * 1e4) * 1000 + Math.round(w * 1e4) }] });
+  };
+  const { elements } = await fetchOSM([{ box: { s: 0, w: 0, n: 0.04, e: 0.04 } }], { fetchImpl: fake, ...FAST });
+  // 0.04 -> 0.02 -> 0.01: 16 leaf boxes, each with its own node, plus the shared way once
+  assert.equal(elements.filter((e) => e.type === 'node').length, 16);
+  assert.equal(elements.filter((e) => e.type === 'way').length, 1);
+});
+
+test('map data: a partial answer is never accepted', async () => {
+  let n = 0;
+  const fake = async () => (++n === 1
+    ? ok({ elements: [{ type: 'way', id: 9 }], remark: 'runtime error: Query timed out in "query" at line 3 after 91 seconds.' })
+    : ok({ elements: [{ type: 'way', id: 9 }, { type: 'way', id: 10 }] }));
+  const { elements } = await fetchOSM(BOX, { fetchImpl: fake, ...FAST });
+  assert.ok(n > 1, 'retried after the partial answer');
+  assert.equal(elements.length, 2);
+});
+
+test('map data: a busy server is asked again instead of jumping to dead mirrors', async () => {
+  const hosts = [];
+  const busyThenOk = async (url) => { hosts.push(new URL(url).host); return hosts.length < 3 ? { ok: false, status: 429, text: async () => 'rate limited' } : ok({ elements: [{ type: 'node', id: 1 }] }); };
+  const r = await fetchOSM(BOX, { fetchImpl: busyThenOk, ...FAST });
+  assert.equal(r.elements.length, 1);
+  assert.equal(new Set(hosts).size, 1, 'stayed on the same server');
+});
+
+test('map data: a server that never answers is skipped next time; a refused request is retried', async () => {
+  const hang = (init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+  const hits = [];
+  const firstHangs = async (url, init) => {
+    hits.push(new URL(url).host);
+    if (url.includes('overpass-api.de')) return hang(init);
+    return ok({ elements: [{ type: 'node', id: 2 }] });
+  };
+  await fetchOSM(BOX, { fetchImpl: firstHangs, ...FAST, timeoutMs: 20 });
+  hits.length = 0;
+  await fetchOSM(BOX, { fetchImpl: firstHangs, ...FAST, timeoutMs: 20 });
+  assert.ok(!hits.includes('overpass-api.de'), 'hung server skipped on the next request');
+
+  // a blocked request (what a busy server looks like from a browser) is retried in place
+  const seen = [];
+  let n = 0;
+  const refusedOnce = async (url) => {
+    seen.push(new URL(url).host);
+    if (++n === 1) throw new TypeError('Failed to fetch');
+    return ok({ elements: [{ type: 'node', id: 3 }] });
+  };
+  const r = await fetchOSM([{ box: { s: 1, w: 1, n: 1.001, e: 1.001 } }], { fetchImpl: refusedOnce, ...FAST });
+  assert.equal(r.elements[0].id, 3);
+  assert.equal(seen[0], seen[1], 'asked the same server again');
+
+  const allDown = async () => { throw new TypeError('Failed to fetch'); };
+  await assert.rejects(fetchOSM(BOX, { fetchImpl: allDown, backoff: [0, 0], busyWaits: [0, 0, 0, 0] }), /Failed to fetch/);
+});
+
+test('map data: a busy error page is never mistaken for "too big"', async () => {
+  let calls = 0;
+  const busyPage = async () => (++calls < 3
+    ? { ok: false, status: 504, text: async () => '<html>504 Gateway Timeout</html>' }
+    : ok({ elements: [{ type: 'node', id: 4 }] }));
+  const r = await fetchOSM([{ box: { s: 2, w: 2, n: 2.5, e: 2.5 } }], { fetchImpl: busyPage, ...FAST });
+  assert.equal(r.elements.length, 1);
+  assert.equal(calls, 3, 'no splitting, just waited and asked again');
+});
+
+test('map data: cached tiles are used, and a missing cache falls back to Overpass', async () => {
+  const urls = [];
+  const withCache = async (url) => {
+    urls.push(url);
+    if (url.startsWith('/api/osm/')) return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ elements: [{ type: 'way', id: 7 }] }) };
+    return ok({ elements: [] });
+  };
+  let r = await fetchOSM([{ tile: [14, 100, 200] }], { fetchImpl: withCache, cacheUrl: '/api/osm', ...FAST });
+  assert.deepEqual(urls, ['/api/osm/14/100/200']);
+  assert.equal(r.elements[0].id, 7);
+
+  // dev server without the worker: the "cache" answers with the HTML page
+  urls.length = 0;
+  const noCache = async (url) => {
+    urls.push(url);
+    if (url.startsWith('/api/osm/')) return { ok: true, status: 200, headers: { get: () => 'text/html' }, json: async () => { throw new Error('not json'); } };
+    return ok({ elements: [{ type: 'way', id: 8 }] });
+  };
+  r = await fetchOSM([1, 2, 3, 4, 5].map((y) => ({ tile: [14, 1, y] })), { fetchImpl: noCache, cacheUrl: '/api/osm', ...FAST });
+  assert.ok(urls.filter((u) => u.startsWith('/api/osm/')).length <= 2, 'stops asking a cache that is not there');
+  assert.equal(r.elements[0].id, 8);
+
+  // 413 from the cache splits the tile into its four children
+  urls.length = 0;
+  const heavy = async (url) => {
+    urls.push(url);
+    if (url === '/api/osm/14/10/10') return { ok: false, status: 413, headers: { get: () => 'application/json' }, json: async () => ({}) };
+    return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ elements: [{ type: 'node', id: urls.length }] }) };
+  };
+  r = await fetchOSM([{ tile: [14, 10, 10] }], { fetchImpl: heavy, cacheUrl: '/api/osm', ...FAST });
+  assert.deepEqual(urls.slice(1).sort(), ['/api/osm/15/20/20', '/api/osm/15/20/21', '/api/osm/15/21/20', '/api/osm/15/21/21']);
+  assert.equal(r.elements.length, 4);
+});
+
+test('map data: areas and routes are cut into reasonable pieces', () => {
+  const tiles = tileBox({ s: 35.30, w: -119.10, n: 35.45, e: -118.92 }, 2500);
+  assert.ok(tiles.length >= 40 && tiles.length <= 80, `${tiles.length} tiles`);
+  const line = Array.from({ length: 500 }, (_, i) => [35 + i * 0.0005, -119]);
+  const pieces = routePieces(line, 6000);
+  assert.ok(pieces.length >= 4);
+  for (let k = 1; k < pieces.length; k++) assert.deepEqual(pieces[k][0], pieces[k - 1].at(-1), 'pieces overlap');
+  assert.equal(pieces.reduce((s, p) => s + p.length - 1, 0), line.length - 1);
+});
+
+// ---- Overture tiles ---------------------------------------------------------------------
+import { _test as ov } from '../src/data/overture.js';
+
+test('overture: polygons and lines are clipped exactly to the tile', () => {
+  const E = 4096;
+  const ring = ov.clipRing([[-100, 100], [200, 100], [200, 300], [-100, 300]], E);
+  assert.ok(ring.every(([x, y]) => x >= 0 && x <= E && y >= 0 && y <= E));
+  assert.ok(ring.some(([x]) => x === 0), 'cut along the tile edge');
+  const pieces = ov.clipLine([[-50, 10], [50, 10], [50, 5000], [60, 5000]], E);
+  assert.equal(pieces.length, 1);
+  assert.deepEqual(pieces[0][0], [0, 10]);
+  assert.deepEqual(pieces[0].at(-1), [50, E]);
+  // a line that leaves and re-enters becomes two pieces
+  assert.equal(ov.clipLine([[10, 10], [10, -50], [20, -50], [20, 10]], E).length, 2);
+});
+
+test('overture: road pieces from neighbouring tiles are joined back together', () => {
+  const a = [[0, 0], [10, 0]], b = [[10, 0], [20, 5]], c = [[20, 5], [30, 5]];
+  const out = ov.chain([c, a, b]);
+  assert.equal(out.length, 1);
+  assert.deepEqual(out[0][0], [0, 0]);
+  assert.deepEqual(out[0].at(-1), [30, 5]);
+  assert.equal(ov.chain([a, [[50, 50], [60, 60]]]).length, 2, 'unrelated pieces stay apart');
+});
+
+test('overture: partial bridge ranges split a road at the right place', () => {
+  const pts = [[0, 0], [100, 0]];
+  const parts = ov.splitByRanges(pts, [{ values: ['is_bridge'], between: [0.25, 0.5] }]);
+  assert.equal(parts.length, 3);
+  assert.deepEqual(parts.map((p) => p.flags.has('is_bridge')), [false, true, false]);
+  assert.deepEqual(parts[1].pts[0], [25, 0]);
+  assert.deepEqual(parts[1].pts.at(-1), [50, 0]);
+});
+
+test('overture: polygon rings are grouped into outer rings and holes', () => {
+  const outer = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]];
+  const hole = [[2, 2], [2, 8], [8, 8], [8, 2], [2, 2]];
+  const second = [[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]];
+  const polys = ov.classifyRings([outer, hole, second]);
+  assert.equal(polys.length, 2);
+  assert.equal(polys[0].length, 2);
 });

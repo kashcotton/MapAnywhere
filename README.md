@@ -85,12 +85,14 @@ npm test         # file format and geometry tests
 npm run build    # static site in dist/, host it anywhere
 ```
 
-The build is a plain static site, so any static host works. The live site runs on Cloudflare Workers static assets (`wrangler.jsonc`): pushing to `main` builds and deploys it. Set `VITE_SITE_URL` to your own address if you host a copy, so link previews point at the right place.
+The build is a static site plus a small Cloudflare Worker (`worker/index.js`) that caches OpenStreetMap data, so an area only has to be downloaded from the public servers once. Pushing to `main` builds and deploys both through `wrangler.jsonc`. The site still works on any static host; without the Worker it just talks to the public servers directly.
+
+Hosting your own copy, pointing it at your own cache, or running your own Overpass server for fast first builds: see [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 
 ## How it works
 
 1. **Elevation** comes from [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS Open Data (lidar where it exists, SRTM elsewhere), resampled to a 1 to 8 m grid and smoothed.
-2. **Roads, buildings and landcover** come from [OpenStreetMap](https://www.openstreetmap.org) through the Overpass API. Routes are snapped to roads with [OSRM](https://project-osrm.org).
+2. **Roads, buildings and landcover** come from [Overture Maps](https://overturemaps.org), which combines OpenStreetMap with extra building footprints and is served as tiles straight from Amazon S3, so downloads take seconds and aren't rate limited. If Overture can't be reached, the app falls back to [OpenStreetMap](https://www.openstreetmap.org) through the Overpass API (via a tile cache). Routes are snapped to roads with [OSRM](https://project-osrm.org).
 3. **Roads are fitted to the terrain.** Each road follows a blurred copy of the ground so it's smooth to drive, and since height only depends on position, connected roads always meet cleanly. The terrain is then cut and filled around them with sloped shoulders.
 4. **Everything becomes geometry** with procedurally painted textures (no third-party art), and gets written straight to each game's own formats: Torque `.ter` and Collada for BeamNG, `.kn5` and `fast_lane.ai` for Assetto Corsa.
 
@@ -99,6 +101,7 @@ Long routes use a frame rotated along the route, so a 50 km road doesn't need a 
 ```
 src/
   data/     map projection, tile cache, OpenStreetMap download, routing
+worker/     Cloudflare Worker: serves the site and caches OpenStreetMap tiles
   build/    world builder (terrain, roads, scenery), meshes, textures
   export/   BeamNG, Assetto Corsa and generic exporters, KN5 / DAE / PNG / OBJ writers
   ui/       3D preview, guides, styles
@@ -109,7 +112,7 @@ src/
 - Elevation data is smoothed, so curbs, ditches and small embankments aren't there.
 - Tunnels are skipped. Junctions are overlapping road surfaces, not modelled intersections.
 - The Assetto Corsa AI line is generated from the route and is still experimental.
-- Builds are limited by your browser's memory (the app warns you) and by how much the free OpenStreetMap servers will hand out in one go. If a download fails, wait a minute and try again.
+- Builds are limited by your browser's memory (the app warns you).
 
 ## Contributing
 
@@ -119,13 +122,13 @@ Road widths, lanes, buildings and forests all come from OpenStreetMap, so fixing
 
 ## Credits
 
-- Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL
+- Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors and [Overture Maps Foundation](https://overturemaps.org), ODbL
 - Elevation: [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Mapzen, USGS, SRTM and others)
 - Base map: [OpenFreeMap](https://openfreemap.org) / OpenMapTiles
 - Routing: [OSRM](https://project-osrm.org)
 - Satellite imagery: Esri World Imagery, for personal, non-commercial use
 
-If you share a map you made, keep the OpenStreetMap credit with it.
+If you share a map you made, keep the OpenStreetMap and Overture credit with it.
 
 Not affiliated with BeamNG GmbH or Kunos Simulazioni.
 

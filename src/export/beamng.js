@@ -219,7 +219,7 @@ export async function exportBeamNG(world, { id, title, description, overview, on
   const preview = renderOverview(world, 768, { satellite: overview });
   zip.file(`${L}/${id}_preview.jpg`, await canvasToJPG(preview));
   zip.file(`${L}/info.json`, JSON.stringify({
-    title, description, authors: 'MapAnywhere (OpenStreetMap contributors, Terrain Tiles)',
+    title, description, authors: 'MapAnywhere (OpenStreetMap contributors, Overture Maps Foundation, Terrain Tiles)',
     size: [Math.round(ter.S * ter.cell), Math.round(ter.S * ter.cell)],
     previews: [`${id}_preview.jpg`],
     defaultSpawnPointName: 'spawn_default',
@@ -250,5 +250,5 @@ TIPS
   - Press F11 for the World Editor. Every object is in the MissionGroup.
   - If terrain textures look wrong in your game version, open World Editor > Terrain Painter
     and repaint; the heightmap PNG next to the .ter can be re-imported via Terrain > Import.
-  - Data: (c) OpenStreetMap contributors (ODbL). Elevation: Terrain Tiles on AWS (Mapzen, USGS, SRTM, etc.).
+  - Data: (c) OpenStreetMap contributors and Overture Maps Foundation (ODbL). Elevation: Terrain Tiles on AWS (Mapzen, USGS, SRTM, etc.).
 `;

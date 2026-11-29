@@ -9,8 +9,32 @@ window.maplibregl = maplibregl;
 await import('@maplibre/maplibre-gl-leaflet');
 import { makeProjection } from './data/geo.js';
 import { routeWaypoints } from './data/routing.js';
-import { planArea, planRoute, estimate, generate } from './pipeline.js';
+import { planArea, planRoute, estimate, generate, memoryError } from './pipeline.js';
 import { GUIDES } from './ui/guides.js';
+
+// A new deploy replaces the hashed code files. If this page is older than the deploy,
+// loading a lazy chunk fails; reload once to pick up the new version (settings are saved).
+const STALE = /dynamically imported module|Importing a module script failed|error loading dynamically imported|Unable to preload/i;
+function reloadForUpdate() {
+  try { if (result) return false; } catch { /* not initialised yet */ } // never throw away a finished build
+  const last = +sessionStorage.getItem('ma.reloaded') || 0;
+  if (Date.now() - last < 60000) return false;
+  sessionStorage.setItem('ma.reloaded', String(Date.now()));
+  location.reload();
+  return true;
+}
+window.addEventListener('vite:preloadError', (e) => { if (reloadForUpdate()) e.preventDefault(); });
+
+function explain(err) {
+  if (err?.userMessage) return err.userMessage;
+  const mem = memoryError(err);
+  if (mem) return mem.userMessage;
+  if (STALE.test(err?.message || '')) {
+    return reloadForUpdate() ? 'MapAnywhere was just updated. Reloading…' : 'MapAnywhere was updated. Reload the page and try again.';
+  }
+  if (!navigator.onLine) return 'You’re offline. Reconnect and try again.';
+  return `Something went wrong: ${err?.message || err}. Try again, and if it keeps happening, report it on GitHub.`;
+}
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -401,14 +425,12 @@ $('#build').addEventListener('click', async () => {
     saveToMyMaps();
     renderResult();
     showResult(true);
-    openPreview();
+    openPreview().catch((err) => { console.error(err); closePreview(); toast(`Couldn’t open the 3D preview. ${explain(err)}`, true); });
   } catch (err) {
-    if (err.name === 'AbortError') toast('Build cancelled.');
+    if (err?.name === 'AbortError' || signal.aborted) toast('Build cancelled.');
     else {
-      console.error(err);
-      toast(/Overpass|fetch|Failed to load/i.test(err.message)
-        ? 'Couldn’t download map data. The free servers may be busy. Wait a minute and try again.'
-        : `Build failed: ${err.message}`, true);
+      console.error(err, err?.cause);
+      toast(explain(err), true);
     }
   } finally {
     busy = false;
@@ -424,7 +446,7 @@ function renderResult() {
   const { world } = result;
   const s = world.stats;
   $('#result-name').textContent = result.title;
-  $('#result-sub').textContent = `${world.route ? `Road · ${fmtLen(world.route.length)}` : `Area · ${fmtArea(world.width, world.height)}`} · built in ${Math.round(result.seconds)} s`;
+  $('#result-sub').textContent = `${world.route ? `Road · ${fmtLen(world.route.length)}` : `Area · ${fmtArea(world.width, world.height)}`} · built in ${Math.round(result.seconds)} s${world.source ? ` · data: ${world.source.replace(/ \d{4}-\d{2}-\d{2}\.\d+$/, '')}` : ''}`;
   const items = [
     ['Roads', fmtLen(s.roadKm * 1000)],
     ['Buildings', s.buildings.toLocaleString()],
@@ -450,14 +472,14 @@ async function openPreview() {
   $('#preview').hidden = false;
   $('#preview-title').textContent = result.title;
   if (!preview) {
-    const { Preview } = await import('./ui/preview.js');
+    const { Preview } = await lazy.preview();
     preview = new Preview($('#preview'));
   }
   preview.visible = true;
   if (previewShown !== result) { preview.show(result.world, result.overview); previewShown = result; }
 }
 function closePreview() { $('#preview').hidden = true; if (preview) preview.visible = false; }
-$('#view-3d').onclick = openPreview;
+$('#view-3d').onclick = () => openPreview().catch((err) => { closePreview(); toast(`Couldn’t open the 3D preview. ${explain(err)}`, true); });
 $('#close-3d').onclick = closePreview;
 
 function download(blob, filename) {
@@ -482,11 +504,11 @@ $$('[data-export]').forEach((btn) => {
     try {
       let blob, file;
       if (btn.dataset.export === 'beamng') {
-        const { exportBeamNG } = await import('./export/beamng.js');
+        const { exportBeamNG } = await lazy.beamng();
         blob = await exportBeamNG(world, { id, title, description, overview, onStep });
         file = `${id}_beamng.zip`;
       } else if (btn.dataset.export === 'assetto') {
-        const { exportAssetto } = await import('./export/assetto.js');
+        const { exportAssetto } = await lazy.assetto();
         blob = await exportAssetto(world, {
           id, title, description, overview,
           imagery: state.opts.satellite ? imagery : null,
@@ -497,15 +519,15 @@ $$('[data-export]').forEach((btn) => {
         });
         file = `${id}_assettocorsa.zip`;
       } else {
-        const { exportGeneric } = await import('./export/generic.js');
+        const { exportGeneric } = await lazy.generic();
         blob = await exportGeneric(world, { id, title, frame: world.frame, overview, terrainSpacing: spacingFor(640), onStep });
         file = `${id}_generic.zip`;
       }
       download(blob, file);
       toast(`Saved ${file} (${(blob.size / 1e6).toFixed(1)} MB)`);
     } catch (err) {
-      console.error(err);
-      toast(`Export failed: ${err.message}`, true);
+      console.error(err, err?.cause);
+      toast(`Download failed. ${explain(err)}`, true);
     } finally {
       btn.textContent = label;
       $$('[data-export]').forEach((b) => (b.disabled = false));
@@ -517,7 +539,7 @@ $$('[data-export]').forEach((btn) => {
 async function saveToMyMaps() {
   let thumb = '';
   try {
-    const { renderOverview } = await import('./build/minimap.js');
+    const { renderOverview } = await lazy.minimap();
     thumb = renderOverview(result.world, 160, { satellite: result.overview }).toDataURL('image/jpeg', 0.7);
   } catch { /* thumbnails are optional */ }
   const list = store.get('maps', []);
@@ -593,5 +615,18 @@ function initControls() {
   setMode(state.mode);
 }
 initControls();
+
+// Load the code needed after a build while the page is idle, so a deploy that lands
+// mid-session can't remove it and break the preview or downloads.
+const lazy = {
+  preview: () => import('./ui/preview.js'),
+  beamng: () => import('./export/beamng.js'),
+  assetto: () => import('./export/assetto.js'),
+  generic: () => import('./export/generic.js'),
+  minimap: () => import('./build/minimap.js'),
+};
+const warm = () => Object.values(lazy).forEach((load) => load().catch(() => {}));
+if ('requestIdleCallback' in window) requestIdleCallback(warm, { timeout: 4000 }); else setTimeout(warm, 2000);
+
 if (state.mode === 'area') map.fitBounds(rect.getBounds(), { padding: [60, 60] });
 else if (state.waypoints.length) map.fitBounds(L.latLngBounds(state.waypoints), { padding: [80, 80] });

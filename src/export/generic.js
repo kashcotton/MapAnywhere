@@ -73,7 +73,7 @@ scene.obj / .mtl        Everything as meshes. Y-up, 1 unit = 1 m, centred on the
 world.json              Roads, buildings, route, guardrails, lights, power lines. Local meters (z up).
                         "frame" gives the centre lat/lon and rotation (radians, CCW from east).
 
-Data: (c) OpenStreetMap contributors (ODbL). Elevation: Terrain Tiles on AWS.
+Data: (c) OpenStreetMap contributors and Overture Maps Foundation (ODbL). Elevation: Terrain Tiles on AWS.
 `);
   onStep('Compressing zip');
   return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });

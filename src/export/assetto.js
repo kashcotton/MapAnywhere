@@ -201,7 +201,7 @@ NOTES
     delete the ai folder and record a new line with CSP's AI tools.` : ''}
   - Physics surfaces: 1ROAD (asphalt), 1DIRT, 1GRASS, 1SAND, 1ROCK, 1WALL (buildings, guardrails).
   - With Custom Shaders Patch: grass FX, and street lights that switch on at night.
-  - Data: (c) OpenStreetMap contributors (ODbL). Elevation: Terrain Tiles on AWS.${imagery ? '\n  - Imagery: Esri World Imagery (for personal, non-commercial use).' : ''}
+  - Data: (c) OpenStreetMap contributors and Overture Maps Foundation (ODbL). Elevation: Terrain Tiles on AWS.${imagery ? '\n  - Imagery: Esri World Imagery (for personal, non-commercial use).' : ''}
 `);
   onStep('Compressing zip');
   return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 5 } });

@@ -8,60 +8,222 @@ export const bboxFilter = (b) => `(${b.s},${b.w},${b.n},${b.e})`;
 export const corridorFilter = (latlngs, radius) =>
   `(around:${Math.round(radius)},${latlngs.map(([a, o]) => `${a.toFixed(6)},${o.toFixed(6)}`).join(',')})`;
 
-export async function fetchOSM(filter, { signal, onStatus = () => {}, timeoutMs = 75000 } = {}) {
-  const b = filter;
-  const q = `[out:json][timeout:150];
+export function osmQuery(f, timeout = 90) {
+  return `[out:json][timeout:${timeout}];
 (
-  way["highway"]${b};
-  way["building"]${b};
-  relation["building"]${b};
-  way["natural"~"^(wood|water|scrub|sand|beach|bare_rock|scree|grassland|heath|wetland)$"]${b};
-  relation["natural"~"^(wood|water)$"]${b};
-  way["landuse"~"^(forest|grass|meadow|farmland|orchard|vineyard|residential|commercial|industrial|retail|quarry|recreation_ground|cemetery|village_green|reservoir|basin)$"]${b};
-  relation["landuse"~"^(forest|reservoir|farmland|meadow|grass)$"]${b};
-  way["leisure"~"^(park|pitch|golf_course|garden)$"]${b};
-  way["waterway"~"^(riverbank|river|stream|canal)$"]${b};
-  way["amenity"="parking"]${b};
-  way["railway"="rail"]${b};
-  way["barrier"~"^(wall|guard_rail|retaining_wall)$"]${b};
-  way["power"~"^(line|minor_line)$"]${b};
-  node["natural"="tree"]${b};
-  node["highway"="street_lamp"]${b};
+  way["highway"]${f};
+  way["building"]${f};
+  relation["building"]${f};
+  way["natural"~"^(wood|water|scrub|sand|beach|bare_rock|scree|grassland|heath|wetland)$"]${f};
+  relation["natural"~"^(wood|water)$"]${f};
+  way["landuse"~"^(forest|grass|meadow|farmland|orchard|vineyard|residential|commercial|industrial|retail|quarry|recreation_ground|cemetery|village_green|reservoir|basin)$"]${f};
+  relation["landuse"~"^(forest|reservoir|farmland|meadow|grass)$"]${f};
+  way["leisure"~"^(park|pitch|golf_course|garden)$"]${f};
+  way["waterway"~"^(riverbank|river|stream|canal)$"]${f};
+  way["amenity"="parking"]${f};
+  way["railway"="rail"]${f};
+  way["barrier"~"^(wall|guard_rail|retaining_wall)$"]${f};
+  way["power"~"^(line|minor_line)$"]${f};
+  node["natural"="tree"]${f};
+  node["highway"="street_lamp"]${f};
 );
 out geom qt;`;
+}
+
+class TooBig extends Error {}
+const BAD_REMARK = /runtime error|out of memory|timed out|timeout/i;
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  const t = setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); }, { once: true });
+});
+
+// Servers that recently timed out are skipped for a while, so one dead mirror can't
+// cost minutes on every request.
+const down = new Map();
+const DOWN_FOR = 10 * 60 * 1000;
+function serverOrder() {
+  const now = Date.now();
+  const up = ENDPOINTS.filter((u) => !(down.get(u) > now));
+  return up.length ? up : ENDPOINTS.slice();
+}
+
+// One request with failover. "Busy" (429) means wait and ask the same server again,
+// since the main server is usually the only healthy one. Throws TooBig when the server
+// says the area is too heavy, so the caller can split it instead of retrying.
+async function fetchPart(filter, { signal, fetchImpl = fetch, timeoutMs = 75000, backoff = [0, 4000, 12000], deadlineMs = 300000, busyWaits = [3000, 6000, 12000, 0], onWait = () => {} } = {}) {
+  const q = osmQuery(filter);
+  const started = Date.now();
   let lastErr;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  for (let round = 0; round < 2; round++) {
-    for (const url of ENDPOINTS) {
+  for (const wait of backoff) {
+    if (wait) await sleep(wait, signal);
+    for (const url of serverOrder()) {
+      if (Date.now() - started > deadlineMs) throw lastErr || new Error('map data servers took too long');
       const host = new URL(url).host;
-      const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(new Error(`Overpass timed out at ${host}`)), timeoutMs);
-      const onAbort = () => ctl.abort(signal.reason);
-      signal?.addEventListener('abort', onAbort, { once: true });
-      try {
-        onStatus(round ? `retrying ${host}` : `asking ${host}`);
-        const res = await fetch(url, {
-          method: 'POST',
-          body: 'data=' + encodeURIComponent(q),
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          signal: ctl.signal,
-        });
-        if (res.status === 429 || res.status === 504) { onStatus(`${host} is busy`); await sleep(4000); throw new Error(`Overpass ${res.status} at ${host}`); }
-        if (!res.ok) throw new Error(`Overpass ${res.status} at ${host}`);
-        onStatus(`receiving from ${host}`);
-        const json = await res.json();
-        if (json.remark && /runtime error|timed out/i.test(json.remark) && !json.elements?.length) throw new Error(`Overpass: ${json.remark}`);
-        return json;
-      } catch (e) {
-        if (signal?.aborted) throw e;
-        lastErr = ctl.signal.aborted && ctl.signal.reason instanceof Error ? ctl.signal.reason : e;
-      } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
+      for (let busy = 0; busy < 4; busy++) {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(new Error(`timed out at ${host}`)), timeoutMs);
+        const onAbort = () => ctl.abort(signal.reason);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        onWait(host);
+        try {
+          const res = await fetchImpl(url, {
+            method: 'POST',
+            body: 'data=' + encodeURIComponent(q),
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            signal: ctl.signal,
+          });
+          // 429 / 503 / 504 all mean "too many people right now": wait, ask again
+          if (res.status === 429 || res.status === 503 || res.status === 504) {
+            lastErr = new Error(`${host} is busy`);
+            await sleep(busyWaits[busy], signal);
+            continue;
+          }
+          if (!res.ok) throw new Error(`${host} answered ${res.status}`);
+          const json = await res.json();
+          // a "remark" means the server stopped early; the elements are incomplete
+          if (json.remark && BAD_REMARK.test(json.remark)) throw new TooBig(`${host}: ${json.remark.trim()}`);
+          if (!Array.isArray(json.elements)) throw new Error(`${host} sent an unexpected answer`);
+          down.delete(url);
+          return json.elements;
+        } catch (e) {
+          if (signal?.aborted) throw signal.reason ?? e;
+          if (e instanceof TooBig) throw e;
+          const timedOut = ctl.signal.aborted && ctl.signal.reason instanceof Error;
+          lastErr = timedOut ? ctl.signal.reason : e;
+          // only a server that never answers is written off; a refused or blocked request
+          // (which is how a busy server's error page often looks to a browser) gets retried
+          if (timedOut) { down.set(url, Date.now() + DOWN_FOR); break; }
+          if (busy < busyWaits.length - 1) { await sleep(busyWaits[busy], signal); continue; }
+          break;
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+        }
       }
     }
   }
-  throw lastErr || new Error('All Overpass servers failed');
+  throw lastErr || new Error('no map data server answered');
+}
+
+const tileLon = (x, z) => (x / 2 ** z) * 360 - 180;
+const tileLat = (y, z) => (180 / Math.PI) * Math.atan(Math.sinh(Math.PI - (2 * Math.PI * y) / 2 ** z));
+export const tileBBox = ([z, x, y]) => ({ s: tileLat(y + 1, z), n: tileLat(y, z), w: tileLon(x, z), e: tileLon(x + 1, z) });
+
+// Ask the tile cache first. Returns elements, throws TooBig, or returns null to mean
+// "no usable cache, go to Overpass directly".
+async function fromCache(base, [z, x, y], { signal, fetchImpl }) {
+  let res;
+  try {
+    res = await fetchImpl(`${base}/${z}/${x}/${y}`, { signal });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    return null;
+  }
+  if (res.status === 413) throw new TooBig('tile too heavy');
+  const type = res.headers?.get?.('content-type') || '';
+  if (!res.ok || !type.includes('json')) return { off: res.status !== 502 && res.status !== 503 };
+  try {
+    const json = await res.json();
+    if (Array.isArray(json.elements) && !BAD_REMARK.test(json.remark || '')) return { elements: json.elements };
+  } catch { /* fall through to Overpass */ }
+  return null;
+}
+
+function splitBox(b) {
+  const mlat = (b.s + b.n) / 2, mlon = (b.w + b.e) / 2;
+  return [
+    { s: b.s, w: b.w, n: mlat, e: mlon }, { s: b.s, w: mlon, n: mlat, e: b.e },
+    { s: mlat, w: b.w, n: b.n, e: mlon }, { s: mlat, w: mlon, n: b.n, e: b.e },
+  ];
+}
+
+/** Cut a lat/lon box into roughly `sizeM` meter tiles. */
+export function tileBox(b, sizeM = 2500) {
+  const latM = 111132, lonM = 111320 * Math.cos(((b.s + b.n) / 2) * Math.PI / 180);
+  const ny = Math.max(1, Math.ceil(((b.n - b.s) * latM) / sizeM));
+  const nx = Math.max(1, Math.ceil(((b.e - b.w) * lonM) / sizeM));
+  const out = [];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    out.push({
+      s: b.s + ((b.n - b.s) * j) / ny, n: b.s + ((b.n - b.s) * (j + 1)) / ny,
+      w: b.w + ((b.e - b.w) * i) / nx, e: b.w + ((b.e - b.w) * (i + 1)) / nx,
+    });
+  }
+  return out;
+}
+
+/** Cut a route ([lat, lon] points) into overlapping pieces of about `sizeM` meters. */
+export function routePieces(latlngs, sizeM = 6000) {
+  const out = [];
+  let cur = [latlngs[0]], len = 0;
+  for (let k = 1; k < latlngs.length; k++) {
+    const [a, b] = [latlngs[k - 1], latlngs[k]];
+    len += Math.hypot((b[0] - a[0]) * 111132, (b[1] - a[1]) * 111320 * Math.cos(a[0] * Math.PI / 180));
+    cur.push(b);
+    if (len >= sizeM || cur.length >= 120) { out.push(cur); cur = [b]; len = 0; }
+  }
+  if (cur.length > 1 || !out.length) out.push(cur);
+  return out;
+}
+
+/**
+ * Download OSM data for a list of parts ({ box } or { line, radius }), two at a time.
+ * Parts that are too heavy are split and retried. Results are merged without duplicates.
+ */
+export async function fetchOSM(parts, { signal, onStatus = () => {}, fetchImpl = fetch, backoff, busyWaits, timeoutMs, maxDepth = 4, cacheUrl = null } = {}) {
+  let cacheOff = !cacheUrl;
+  const queue = parts.map((p) => ({ ...p, depth: 0 }));
+  const seen = new Map();
+  let done = 0, total = queue.length, failure = null, waitingOn = '', since = Date.now();
+  const status = () => {
+    const secs = Math.round((Date.now() - since) / 1000);
+    const wait = waitingOn && secs >= 5 ? ` (waiting on ${waitingOn}, ${secs} s)` : '';
+    onStatus(`${done}/${total} parts${wait}`);
+  };
+  const ticker = setInterval(status, 1000);
+  const onWait = (host) => { if (host !== waitingOn) { waitingOn = host; since = Date.now(); } };
+  status();
+  const worker = async () => {
+    while (queue.length && !failure) {
+      const part = queue.shift();
+      try {
+        let elements = null;
+        if (part.tile && !cacheOff) {
+          const c = await fromCache(cacheUrl, part.tile, { signal, fetchImpl });
+          if (c?.off) cacheOff = true;
+          elements = c?.elements || null;
+        }
+        if (!elements) {
+          const filter = part.tile ? bboxFilter(tileBBox(part.tile)) : part.box ? bboxFilter(part.box) : corridorFilter(part.line, part.radius);
+          elements = await fetchPart(filter, { signal, fetchImpl, backoff, busyWaits, timeoutMs, onWait });
+        }
+        since = Date.now();
+        for (const el of elements) seen.set(`${el.type}/${el.id}`, el);
+        done++;
+        status();
+      } catch (e) {
+        const canSplit = part.depth < maxDepth && (part.box || part.line?.length > 2 || (part.tile && part.tile[0] < 17));
+        if (!(e instanceof TooBig) || !canSplit) { failure = e; throw e; }
+        const kids = part.tile
+          ? [[0, 0], [1, 0], [0, 1], [1, 1]].map(([dx, dy]) => ({ tile: [part.tile[0] + 1, part.tile[1] * 2 + dx, part.tile[2] * 2 + dy], depth: part.depth + 1 }))
+          : part.box
+          ? splitBox(part.box).map((box) => ({ box, depth: part.depth + 1 }))
+          : [part.line.slice(0, Math.ceil(part.line.length / 2) + 1), part.line.slice(Math.ceil(part.line.length / 2))]
+            .map((line) => ({ line, radius: part.radius, depth: part.depth + 1 }));
+        queue.push(...kids);
+        total += kids.length - 1;
+        status();
+      }
+    }
+  };
+  // keep two workers busy, and keep going while splits add more work
+  try {
+    // two at a time: the public servers allow two requests per user
+    while (queue.length && !failure) await Promise.all([worker(), worker()]);
+  } finally {
+    clearInterval(ticker);
+  }
+  return { elements: [...seen.values()] };
 }
 
 const ROAD_SPEC = {
@@ -156,14 +318,14 @@ function joinRings(segs) {
 }
 
 const CONIFERS = /^(pinus|picea|abies|cedrus|pseudotsuga|sequoia|sequoiadendron|cupressus|juniperus|thuja|larix|tsuga|taxus|araucaria|calocedrus|chamaecyparis)$/i;
-function leafOf(t) {
+export function leafOf(t) {
   if (t.leaf_type === 'needleleaved' || CONIFERS.test(t.genus || '')) return 'needle';
   if (t.leaf_type === 'broadleaved' || t.genus || t.species) return 'broad';
   if (t.leaf_type === 'mixed') return 'mixed';
   return '';
 }
 
-function buildingHeight(t) {
+export function buildingHeight(t) {
   const h = parseFloat(t.height || t['building:height']);
   if (h > 1 && h < 600) return h;
   const lv = parseFloat(t['building:levels']);

@@ -1,12 +1,16 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "mapanywhere",
+  "main": "worker/index.js",
   "compatibility_date": "2026-11-27",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
   },
   "routes": [
     { "pattern": "mapanywhere.codelazy.org", "custom_domain": true }
-  ]
+  ],
+  "observability": { "enabled": true }
 }

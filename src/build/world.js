@@ -108,7 +108,8 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
   const treeLeaf = new Uint8Array(NN); // 0 unknown, 1 broad, 2 needle, 3 mixed
 
   await tick('Painting landcover');
-  const areas = osm.areas.slice().sort((a, b) => AREA_ORDER.indexOf(a.type) - AREA_ORDER.indexOf(b.type));
+  // coarse land cover first, then land use, then detailed mapped areas
+  const areas = osm.areas.slice().sort((a, b) => (a.prio || 0) - (b.prio || 0) || AREA_ORDER.indexOf(a.type) - AREA_ORDER.indexOf(b.type));
   for (const a of areas) {
     const layer = AREA_LAYER[a.type];
     const dens = TREE_DENSITY[a.type] || 0;
@@ -243,6 +244,18 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
   const buildings = [];
   const bmask = new Uint8Array(NN);
   if (o.buildings) {
+    // buildings cut by a tile edge arrive in pieces that share an id: give them one base and top
+    const pieceCount = new Map(), groupLo = new Map(), groupHi = new Map();
+    for (const b of osm.buildings) {
+      if (b.id == null) continue;
+      pieceCount.set(b.id, (pieceCount.get(b.id) || 0) + 1);
+      for (const [x, y] of b.ring) {
+        if (!inside(grid, x, y)) continue;
+        const z = sampleField(h, grid, x, y);
+        groupLo.set(b.id, Math.min(groupLo.get(b.id) ?? Infinity, z));
+        groupHi.set(b.id, Math.max(groupHi.get(b.id) ?? -Infinity, z));
+      }
+    }
     for (const b of osm.buildings) {
       const area = Math.abs(polygonArea(b.ring));
       if (area < 8 || area > 200000) continue;
@@ -254,10 +267,12 @@ export async function buildWorld({ grid, rawHeights, demRes = 5, osm, route = nu
         const z = sampleField(h, grid, x, y);
         lo = Math.min(lo, z); hi = Math.max(hi, z);
       }
+      const pieces = b.id != null ? pieceCount.get(b.id) : 1;
+      if (pieces > 1) { lo = groupLo.get(b.id) ?? lo; hi = groupHi.get(b.id) ?? hi; }
       if (roadExcess[nearestIndex(grid, c[0], c[1])] < -0.5 && area < 400) continue;
       fillPolygon([b.ring], grid, (k) => { bmask[k] = 1; treeDensity[k] = 0; if (layers[k] !== L.Asphalt) layers[k] = L.Concrete; });
       const hs = hash(b.id || Math.round(c[0] * 7 + c[1] * 13));
-      const isHouse = o.houses && area < 350 && b.height <= 12 && HOUSEY.test(b.kind || 'yes') && b.roof !== 'flat';
+      const isHouse = o.houses && pieces === 1 && area < 350 && b.height <= 12 && HOUSEY.test(b.kind || 'yes') && b.roof !== 'flat';
       const tall = b.height > 14;
       buildings.push({
         id: b.id,

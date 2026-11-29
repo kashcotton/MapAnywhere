@@ -34,11 +34,14 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
+    "@mapbox/vector-tile": "^3.0.0",
     "@maplibre/maplibre-gl-leaflet": "^0.1.4",
     "earcut": "^3.2.4",
     "jszip": "^3.10.2",
     "leaflet": "^1.9.4",
     "maplibre-gl": "^6.20.0",
+    "pbf": "^5.2.1",
+    "pmtiles": "^4.5.0",
     "three": "^0.187.0"
   },
   "devDependencies": {
