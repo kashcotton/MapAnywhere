@@ -49,15 +49,15 @@ async function fromOverpass(z, x, y) {
   const order = OVERPASS.filter((u) => !(down.get(u) > now));
   let last = 'no server answered';
   for (const url of order.length ? order : OVERPASS.slice(0, 1)) {
-    const left = 100000 - (Date.now() - started);
-    if (left < 15000) break;
+    const left = 40000 - (Date.now() - started);
+    if (left < 10000) break;
     const host = new URL(url).host;
     try {
       const res = await fetch(url, {
         method: 'POST',
         body,
         headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': UA },
-        signal: AbortSignal.timeout(Math.min(80000, left)),
+        signal: AbortSignal.timeout(left),
       });
       if (!res.ok) { last = `${host} answered ${res.status}`; continue; }
       const bytes = new Uint8Array(await res.arrayBuffer());

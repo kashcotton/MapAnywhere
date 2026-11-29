@@ -121,7 +121,8 @@ async function fromCache(base, [z, x, y], { signal, fetchImpl }) {
   }
   if (res.status === 413) throw new TooBig('tile too heavy');
   const type = res.headers?.get?.('content-type') || '';
-  if (!res.ok || !type.includes('json')) return { off: res.status !== 502 && res.status !== 503 };
+  // any failure: stop using the cache for this build, so each tile doesn't wait on it again
+  if (!res.ok || !type.includes('json')) return { off: true };
   try {
     const json = await res.json();
     if (Array.isArray(json.elements) && !BAD_REMARK.test(json.remark || '')) return { elements: json.elements };
